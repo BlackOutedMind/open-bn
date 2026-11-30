@@ -92,7 +92,8 @@ cd /opt0/bn/modules
 wget -O top.so.new http://<pc>:8000/modules/top.so && chmod 700 top.so.new && mv top.so.new top.so
 ```
 
-`top.so` is loaded by the Top Menu (`/opt0/bn/script/top.xml`) at every boot.
+`top.so` is loaded by the Top Menu (`/opt0/bn/script/top.xml`) at every boot, `photo.so` by the
+photo pages whose scripts call its natives (`src/bnx/include/photo.inc`).
 
 The scripts go next to the encrypted modules, in `/opt0/bn/script/`, and run where a page names
 them: `<SCRIPT src="../parts/album_item.amx" ...>` (`docs/scripts.md`). The page XMLs come with

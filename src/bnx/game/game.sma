@@ -2242,7 +2242,6 @@ create_album(count, select)
 load_album(&album, mode, select)
 {
     SetSystemParam(SYS_PADHELP, 0);
-    show_caption2(_, _, 0.0, 400.0, 0.0);
     if (g_active == album)
     {
         unfocus_box();
@@ -2258,15 +2257,20 @@ load_album(&album, mode, select)
     }
     if (ALBUM_DISC != g_album_mode)
     {
-        /* the old album fades out for 1 s before it is destroyed; a first album waits for nothing */
+        /* the old album fades out for 1 s before it is destroyed; with no old album there is nothing to wait for */
         if (album)
         {
             AnimTimerManager(Self(), 1000.0, 0.0, ANIM_FUNC_LINEAR);
         }
+        /* fades out any caption on screen at the same time */
         new text[64];
         get_tag_attr("TEXT", "msggame_reading_data", "value", text, 64);
         show_caption2(text, _, 1.0, 400.0, 0.0);
         SetSystemParam(SYS_PADHELP, 0);
+    }
+    else
+    {
+        show_caption2(_, _, 0.0, 400.0, 0.0);
     }
     SetSystemParam(SYS_ALERT_ILLEGAL_DISC, 0);
     SetSystemParam(SYS_ENABLE_NAVIMENU, 0);

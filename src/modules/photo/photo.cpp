@@ -127,6 +127,7 @@ static cell AMX_NATIVE_CALL n_photoDateGetFromDB(AMX *amx, cell *params)
 		date_part.insert(0, date, 0, pos);
 		time_part.insert(0, date, pos + 1, date.length() - pos - 1);
 
+		/* NOTE: bug: a date or time shorter than "YYYY-MM-DD hh:mm:ss" can make copy throw out_of_range */
 		date_part.copy(buf, 4, 0);
 		buf[4] = '\0';
 		utc.tm_year = atoi(buf) - 1900;
@@ -146,7 +147,7 @@ static cell AMX_NATIVE_CALL n_photoDateGetFromDB(AMX *amx, cell *params)
 		buf[2] = '\0';
 		utc.tm_sec = atoi(buf);
 
-		secs = mktime(&utc);
+		secs = mktime(&utc); /* NOTE: bug: tm_isdst is never set */
 		offset = SysOption.getTimeZone() * 60;
 		if (SysOption.getSummerTime() == 1)
 			offset += 3600;

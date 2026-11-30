@@ -512,7 +512,7 @@ static cell AMX_NATIVE_CALL n_sysUpdateTMStart(AMX *amx, cell *params)
 
 	s_tmMode = params[3] != 0;
 	if (amx_GetAddr(amx, params[1], &cptr) == AMX_ERR_NONE) {
-		/* NOTE: bug: no limit, a string of 256 characters or more overflows the buffer */
+		/* NOTE: bug: no limit, buf overflows at 256 characters and path sooner (URL directory + buf + "/") */
 		amx_GetString(buf, cptr);
 		if (s_tmMode != 0) {
 			r = MakeTmDir(path, buf, s_conf.url.c_str());
@@ -584,7 +584,7 @@ static cell AMX_NATIVE_CALL n_sysUpdateTMPath(AMX *amx, cell *params)
 	char a[256];
 	cell *cptr;
 
-	/* NOTE: bug: no limit, a string of 256 characters or more overflows a or b */
+	/* NOTE: bug: no limit, a or b overflow at 256 characters and out sooner (prefix + file name) */
 	if (amx_GetAddr(amx, params[3], &cptr) == AMX_ERR_NONE)
 		amx_GetString(a, cptr);
 	if (amx_GetAddr(amx, params[2], &cptr) == AMX_ERR_NONE)

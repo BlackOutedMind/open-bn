@@ -74,6 +74,13 @@ the units) do not show up.
 
 ## Trying a build on the console
 
+`make deploy PS2=<address>` does all of the below for you: it builds, installs `bn`, every module
+and the scripts over telnet (`tools/deploy_ps2.py`, after `make venv` once), keeping the installed
+files the first time, and restarts the console. `P="bn top"` installs only those parts (`bn`,
+`script` or a module's name), `NOREBOOT=1` leaves the console running. `make rollback
+PS2=<address>` puts back the XMLs and the `.orig` files, removes the modules a deploy added (listed
+in `/opt0/bn/deploy-added.txt`) and restarts. The steps by hand:
+
 `bn` is `/opt0/bn/bn` on the PS2 (the `__linux.4` partition), started once by
 `/etc/rc.d/rc.bn` at boot. With the Definitive Patch, telnet is open (user `root`, see the
 Definitive Patch documentation for the password):

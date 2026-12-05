@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Install a build on a PS2 over the network, or put back what was installed before (`make deploy`,
+`make rollback`).
+
+Usage: .venv/bin/python tools/deploy_ps2.py HOST [PART ...] [--no-reboot]
+       .venv/bin/python tools/deploy_ps2.py HOST --rollback [--no-reboot]
+       (on the host, from the repository root, after make build; `make venv` installs telnetlib3)
+
+PART is bn, script or the name of a module in build/modules/ (top, photo, ...); without any, every
+part that was built is installed. The steps are those of docs/building.md, run for you:
+
+1. build/ is served over HTTP on the address this machine uses to reach the console;
+2. a telnet session (user and password from PS2_USER and PS2_PASSWORD, default those of the
+   Definitive Patch) downloads a shell script, which does the rest on the console:
+   - the first time a file is replaced, the installed one is kept next to it as <file>.orig, and
+     the page XMLs as /opt0/bn/script-xml.orig.tar.gz; a file that was not installed before (a new
+     module) is listed in /opt0/bn/deploy-added.txt;
+   - each file is downloaded next to its place and moved over it, so a failed download leaves the
+     installed one alone, and the running bn is never written to;
+   - the scripts are unpacked and the XMLs made to name the .amx files;
+3. the console restarts (--no-reboot: it does not, and the new bn runs from the next start).
+
+--rollback puts back the XMLs, then every <file>.orig, removes the files listed in
+deploy-added.txt, and restarts. The .orig files stay, so a later deploy still keeps the originals.
+Only the .orig files of an earlier deploy are taken as originals: never copy a build over them.
+"""
+import asyncio
+import functools
+import http.server
+import importlib.util
+import os
+import socket
+import sys
+import threading
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# tools/test_ps2.py by its path, for the telnet session (login, Session.run)
+_spec = importlib.util.spec_from_file_location('open_bn_test_ps2', os.path.join(ROOT, 'tools', 'test_ps2.py'))
+_ps2 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_ps2)
+
+BUILD = 'build'
+SCRIPT = 'deploy/run.sh'  # under BUILD, written by this program, served with the rest
+BN = '/opt0/bn'
+STEP_TIMEOUT = 600  # the script tarball is a few MB, the console's network is slow
+
+# Shell functions of the console side: short lines, plain sh (the console has busybox-like tools).
+PRELUDE = r'''set -e
+B=/opt0/bn
+A=$B/deploy-added.txt
+keep() {
+  if [ -e $A ] && grep -qx "$1" $A; then :
+  elif [ -e "$1" ]; then [ -e "$1.orig" ] || cp -p "$1" "$1.orig"
+  else echo "$1" >> $A; fi
+}
+get() {
+  keep "$2"
+  wget -q -O "$2.new" "$U/$1"
+  chmod $3 "$2.new"
+  mv "$2.new" "$2"
+  echo "deploy     $2"
+}
+'''
+
+SCRIPTS = r'''cd $B/script
+X=../script-xml.orig.tar.gz
+[ -e $X ] || find . -name '*.xml' | tar czf $X -T -
+wget -q -O /tmp/script.tar.gz "$U/script.tar.gz"
+tar xzf /tmp/script.tar.gz
+rm /tmp/script.tar.gz
+find . -name '*.xml' | xargs perl -pi -e 's{(<SCRIPT\b[^>]*\bsrc=")([^"]+?)(?:\.amx)?"}{$1$2.amx"}g'
+echo "deploy     $B/script (XMLs name the .amx files)"
+cd /
+'''
+
+ROLLBACK = r'''set -e
+B=/opt0/bn
+A=$B/deploy-added.txt
+if [ -e $B/script-xml.orig.tar.gz ]; then
+  cd $B/script && tar xzf ../script-xml.orig.tar.gz && cd /
+  echo "rollback   $B/script XMLs"
+fi
+for f in $B/bn $B/modules/*.so; do
+  [ -e "$f.orig" ] || continue
+  cp -p "$f.orig" "$f.new" && mv "$f.new" "$f"
+  echo "rollback   $f"
+done
+if [ -e $A ]; then
+  while read f; do rm -f "$f"; echo "removed    $f"; done < $A
+  rm $A
+fi
+'''
+
+
+def built_parts():
+    parts = []
+    if os.path.exists(f'{BUILD}/bn.elf'):
+        parts.append('bn')
+    mods = f'{BUILD}/modules'
+    if os.path.isdir(mods):
+        parts += sorted(n[:-3] for n in os.listdir(mods) if n.endswith('.so'))
+    if os.path.exists(f'{BUILD}/script.tar.gz'):
+        parts.append('script')
+    return parts
+
+
+def deploy_script(url, parts):
+    lines = [f'U={url}', PRELUDE]
+    for p in parts:
+        if p == 'bn':
+            lines.append('get bn.elf $B/bn 755')
+        elif p != 'script':
+            lines.append(f'get modules/{p}.so $B/modules/{p}.so 700')
+    if 'script' in parts:  # last: only a bn that loads plain modules opens these pages
+        lines.append(SCRIPTS)
+    return '\n'.join(lines) + '\n'
+
+
+def serve(host):
+    """Serves BUILD on the address that routes to `host`; returns the server's URL."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((host, 23))
+        ip = s.getsockname()[0]
+    server = http.server.ThreadingHTTPServer((ip, 0), functools.partial(_ps2.Quiet, directory=BUILD))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f'http://{ip}:{server.server_address[1]}'
+
+
+async def main_async(host, parts, rollback, reboot):
+    url = serve(host)
+    text = ROLLBACK if rollback else deploy_script(url, parts)
+    os.makedirs(os.path.dirname(f'{BUILD}/{SCRIPT}'), exist_ok=True)
+    with open(f'{BUILD}/{SCRIPT}', 'w', newline='\n') as f:
+        f.write(text)
+    s = await _ps2.login(host)
+    try:
+        rc, out = await s.run(f'wget -q -O /tmp/bn-deploy.sh {url}/{SCRIPT}')
+        if rc:
+            sys.exit(f'error: the console could not download {url}/{SCRIPT} ({rc}): {out.strip()}'
+                     ' (a firewall on this machine?)')
+        rc, out = await s.run('sh /tmp/bn-deploy.sh 2>&1; R=$?; rm -f /tmp/bn-deploy.sh; (exit $R)',
+                              STEP_TIMEOUT, echo=_ps2.Echo())
+        if rc:
+            sys.exit(f'error: {"rollback" if rollback else "deploy"} stopped on the console ({rc}); '
+                     'what was done before the error stays, run it again or make rollback')
+        if reboot:
+            await s.run('sync')
+            # in the background, so that the session can end before the console goes down
+            s.writer.write(b'(sleep 2; reboot) >/dev/null 2>&1 &\r\n')
+            await asyncio.sleep(1)
+            print('restart    the console is restarting')
+        else:
+            print('restart    skipped (--no-reboot): the new files run from the next start')
+    finally:
+        try:
+            s.writer.write(b'exit\r\n')
+            s.writer.close()
+        except OSError:
+            pass
+    return 0
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if not args:
+        sys.exit(__doc__.split('\n\n')[1])
+    host, parts = args[0], args[1:]
+    rollback = '--rollback' in sys.argv
+    os.chdir(ROOT)
+    if not rollback:
+        built = built_parts()
+        unknown = [p for p in parts if p not in built]
+        if unknown:
+            sys.exit(f'error: not built: {", ".join(unknown)} (built: {", ".join(built) or "nothing, run make build"})')
+        parts = parts or built
+        if not parts:
+            sys.exit('error: nothing built: run make build')
+    try:
+        return asyncio.run(main_async(host, parts, rollback, '--no-reboot' not in sys.argv))
+    except (OSError, asyncio.IncompleteReadError) + _ps2.TIMEOUTS as e:
+        sys.exit(f'error: {host}: {e}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

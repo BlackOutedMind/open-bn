@@ -5,11 +5,14 @@
 #                          README.md); T=<target> builds only bn, one module or the scripts (script)
 #   make compare REF=main  compare the objects with those built from another commit
 #   make test PS2=<ip>     build the tests and run them on the PS2 at <ip> (docs/testing.md)
+#   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> and restart it; P="bn top ..."
+#                          installs only those parts (docs/building.md)
+#   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced, and restart it
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
 DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
 
-.PHONY: build compare test format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
+.PHONY: build compare test deploy rollback need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
 ## Build
 
@@ -36,6 +39,20 @@ test: build
 	@.venv/bin/python -c 'import telnetlib3' 2>/dev/null || { echo "error: no telnetlib3 in .venv: run make venv" >&2; exit 2; }
 	@$(DOCKER) python3 tools/test.py
 	@.venv/bin/python tools/test_ps2.py $(PS2)
+
+# Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
+# time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, a module).
+# NOREBOOT=1 leaves the console running: the new files run from its next start.
+deploy: build need-ps2
+	@.venv/bin/python tools/deploy_ps2.py $(PS2) $(P) $(if $(NOREBOOT),--no-reboot)
+
+# Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
+rollback: need-ps2
+	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
+
+need-ps2:
+	@[ -n "$(PS2)" ] || { echo "error: PS2=<address of the console> missing (see docs/building.md)" >&2; exit 2; }
+	@.venv/bin/python -c 'import telnetlib3' 2>/dev/null || { echo "error: no telnetlib3 in .venv: run make venv" >&2; exit 2; }
 
 # Format src/ and tests/ with the pinned clang-format (tools/format.py); build verifies it first.
 format:

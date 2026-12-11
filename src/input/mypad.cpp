@@ -68,8 +68,7 @@ static int s_padDebug = -1;
 static int s_padDebugLines;
 static FILE *s_padDebugLog;
 
-static void pad_debug(const char *fmt, int a, int b, int c, int d, int e,
-		      int f, int g, int h)
+static void pad_debug(const char *fmt, int a, int b, int c, int d, int e, int f, int g, int h)
 {
 	if (s_padDebug < 0) {
 		int fd = open_as_root(PAD_DEBUG_FILE, O_RDONLY);
@@ -78,8 +77,7 @@ static void pad_debug(const char *fmt, int a, int b, int c, int d, int e,
 		if (fd >= 0) {
 			close(fd);
 			/* A new log for every start of bn. */
-			fd = open_as_root(PAD_DEBUG_LOG,
-					  O_WRONLY | O_CREAT | O_TRUNC);
+			fd = open_as_root(PAD_DEBUG_LOG, O_WRONLY | O_CREAT | O_TRUNC);
 			if (fd >= 0) {
 				fcntl(fd, F_SETFD, FD_CLOEXEC);
 				s_padDebugLog = fdopen(fd, "w");
@@ -88,8 +86,7 @@ static void pad_debug(const char *fmt, int a, int b, int c, int d, int e,
 			}
 			s_padDebug = s_padDebugLog != NULL;
 			if (s_padDebug) {
-				fprintf(s_padDebugLog, "bn pad debug, built "
-					__DATE__ " " __TIME__ "\n");
+				fprintf(s_padDebugLog, "bn pad debug, built " __DATE__ " " __TIME__ "\n");
 				fflush(s_padDebugLog);
 			}
 		}
@@ -403,19 +400,18 @@ void myPad::GetData(unsigned short force)
 		m_lastMode = m_prevMode;
 		break;
 	}
-	if (m_state != oldState || m_readMode != oldReadMode
-	    || m_prevMode != oldMode || s_padDebug < 0)
+	if (m_state != oldState || m_readMode != oldReadMode || m_prevMode != oldMode || s_padDebug < 0)
 		pad_debug("port %d slot %d: state %d -> %d, port stat %d, id %d, "
-			  "mode byte 0x%02x, req stat %d\n", m_port, m_slot,
-			  oldState, m_state, m_readMode, m_padId, m_prevMode,
-			  oldState == 42 ? s_setModeStat
-			  : oldState == 70 ? s_pressModeInfo
-			  : oldState == 77 ? s_pressModeStat
-			  : oldState == 81 ? s_actAlignStat
-			  : oldState == 83 ? s_setActStat
-			  : oldState == 40 ? s_modeCount
-			  : oldState == 1 || oldState == 2 ? m_modeInfo.result
-			  : -1);
+		          "mode byte 0x%02x, req stat %d\n",
+		    m_port, m_slot, oldState, m_state, m_readMode, m_padId, m_prevMode,
+		    oldState == 42                       ? s_setModeStat
+		        : oldState == 70                 ? s_pressModeInfo
+		        : oldState == 77                 ? s_pressModeStat
+		        : oldState == 81                 ? s_actAlignStat
+		        : oldState == 83                 ? s_setActStat
+		        : oldState == 40                 ? s_modeCount
+		        : oldState == 1 || oldState == 2 ? m_modeInfo.result
+		                                         : -1);
 	_MakeSmooth();
 }
 

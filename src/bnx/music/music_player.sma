@@ -76,6 +76,8 @@ const TRACK_LAST = 1000;     /* past the last track of any album: play_track pla
 
 #include "player.inc"
 
+#include "cdinfo.inc"
+
 forward Float:get_node_x(node, columns, count);
 forward Float:get_node_y(node, columns, count);
 forward Float:get_node_z(node, columns, count);
@@ -1197,6 +1199,7 @@ new g_seconds; /* the time played, in seconds */
 new g_track_offset; /* added to the track numbers of the CD */
 new g_favorites_cached; /* the favorite dialog has run once */
 new g_time_resets; /* the times the time of the CD with shuffle was reset to 0 */
+new g_cdinfo_state = CDINFO_IDLE; /* the state of the lookup of the CD names last applied */
 
 /* Copies src into dest doubling each single quote, for a quoted SQL string. */
 escape_sql(dest[], src[])
@@ -1593,6 +1596,7 @@ handle_messages()
     update_album();
     on_track_change();
     update_position();
+    poll_cdinfo();
     g_frame_count++;
     return 1;
 }
@@ -3193,6 +3197,9 @@ run_ripping()
     }
     SendMessage(g_active, TAG("FOCS"), TAG("FOUT"), 0, 0, 0);
     g_state = STATE_RIPPING;
+    new albums_before = get_aval_int("MusicAlbumNum");
+    new newest_before[128];
+    get_newest_album(newest_before, 128);
     new dialog = CreateNull(Disp2D(0));
     SetPos(dialog, 0.5 * g_screen_w, 0.5 * g_screen_h, 0.0, 0);
     AttachScript(dialog, "ripping_main", "music_dialog");
@@ -3203,6 +3210,10 @@ run_ripping()
     }
     new result = GetPubVar(dialog, "result");
     Destroy(dialog);
+    if (get_aval_int("MusicAlbumNum") > albums_before && cdinfoState() == CDINFO_FOUND)
+    {
+        name_ripped_album(newest_before);
+    }
     SendMessage(g_active, TAG("FOCS"), TAG("RTRN"), 0, 0, 0);
     g_state = STATE_STOPPED;
     return result;
@@ -3609,9 +3620,15 @@ update_track_info()
     }
     else if (g_album_mode == MUSIC_ALBUM_CD)
     {
-        get_tag_attr("TEXT", "msgmusic_tinfo_track_default", "value", value, 128);
-        sprintf(g_song_name, "%s%d", value, track + 1 + g_track_offset);
-        get_tag_attr("TEXT", "msgmusic_ainfo_artist_default", "value", g_artist, 256);
+        if (cdinfoGet(CDINFO_TRACK, track, g_song_name, 256) <= 0)
+        {
+            get_tag_attr("TEXT", "msgmusic_tinfo_track_default", "value", value, 128);
+            sprintf(g_song_name, "%s%d", value, track + 1 + g_track_offset);
+        }
+        if (cdinfoGet(CDINFO_ARTIST, 0, g_artist, 256) <= 0)
+        {
+            get_tag_attr("TEXT", "msgmusic_ainfo_artist_default", "value", g_artist, 256);
+        }
         avalSet("SongName", g_song_name);
         avalSet("ArtistName", g_artist);
         datGetData(track, TRACK_COL_SIZE, value, 128);
@@ -3776,6 +3793,153 @@ update_time()
     SendMessage(g_meter, TAG("PROG"), g_track, g_percent, 0, 0);
 }
 
+/* Starts looking up the names of the CD in the drive; until they come the defaults are shown. */
+start_cdinfo()
+{
+    cdinfoLookup();
+    g_cdinfo_state = CDINFO_BUSY;
+    get_tag_attr("TEXT", "msgmusic_ainfo_audiocd", "value", g_album_name, 256);
+    avalSet("MusicAlbumName", g_album_name);
+}
+
+/* Once the lookup of the CD names ends, shows the names it found in the box. */
+poll_cdinfo()
+{
+    if (g_album_mode != MUSIC_ALBUM_CD)
+    {
+        return;
+    }
+    new state = cdinfoState();
+    if (state == g_cdinfo_state)
+    {
+        return;
+    }
+    g_cdinfo_state = state;
+    printf("cdinfo state = %d\n", state);
+    if (state != CDINFO_FOUND)
+    {
+        return;
+    }
+    if (cdinfoGet(CDINFO_ALBUM, 0, g_album_name, 256) > 0)
+    {
+        avalSet("MusicAlbumName", g_album_name);
+    }
+    new track = STATE_STOPPED == g_state || g_state == STATE_RIPPING ? g_select : g_track;
+    if (track >= 0 && track < g_track_count)
+    {
+        update_track_info();
+    }
+    else
+    {
+        set_box_header(2, g_album_name);
+    }
+}
+
+/* Copies the folder of the newest album of the hard disk into path, or "" without one. */
+get_newest_album(path[], maxlen)
+{
+    path[0] = 0;
+    if (open_db(0) < 0)
+    {
+        return;
+    }
+    if (0 != datSQLExec(
+            "select albumname,url,trackno,artistname,length,datasize/1024 from scei_jukebox where format = -1 ORDER BY album_no DESC"))
+    {
+        return;
+    }
+    if (wait_database() < 0 || datGetNum() <= 0)
+    {
+        return;
+    }
+    datGetData(0, ALBUM_COL_URL, path, maxlen);
+}
+
+/*
+ * Gives the album just ripped from the CD the names found by the lookup: album, artist and the title of each track.
+ * The album is the newest one of the hard disk, if it is not the one that was newest before the rip (previous).
+ */
+name_ripped_album(previous[])
+{
+    new path[128];
+    new name[64];
+    new escaped[160];
+    new sql[384];
+    new value[16];
+    new tracknos[99];
+    new count;
+    new tries;
+    /* The player may add the rows of the album a little after the rip ends. */
+    do
+    {
+        get_newest_album(path, 128);
+        if (path[0] != 0 && strcmp(path, previous) != 0)
+        {
+            break;
+        }
+        wait_ms(100);
+        tries++;
+    }
+    while (tries < 30);
+    if (path[0] == 0 || strcmp(path, previous) == 0)
+    {
+        printf("cdinfo: ripped album not found\n");
+        return;
+    }
+    printf("cdinfo: naming ripped album %s\n", path);
+    if (cdinfoGet(CDINFO_ALBUM, 0, name, 64) > 0)
+    {
+        escape_sql(escaped, name);
+        sprintf(sql, "UPDATE scei_jukebox SET albumname = '%s', albumname2 = '' WHERE url LIKE '%s%s'", escaped, path,
+                "%");
+        if (0 == datSQLExec(sql))
+        {
+            wait_database();
+        }
+    }
+    if (cdinfoGet(CDINFO_ARTIST, 0, name, 64) > 0)
+    {
+        escape_sql(escaped, name);
+        sprintf(sql, "UPDATE scei_jukebox SET artistname = '%s', artistname2 = '' WHERE url LIKE '%s%s'", escaped,
+                path, "%");
+        if (0 == datSQLExec(sql))
+        {
+            wait_database();
+        }
+    }
+    sprintf(sql, "SELECT trackno FROM scei_jukebox WHERE format > -1 AND url LIKE '%s%s' ORDER BY trackno ASC", path,
+            "%");
+    if (0 != datSQLExec(sql) || wait_database() < 0)
+    {
+        return;
+    }
+    count = datGetNum();
+    if (count > 99)
+    {
+        count = 99;
+    }
+    for (new i; i < count; i++)
+    {
+        datGetData(i, 1, value, 16);
+        tracknos[i] = atoi(value);
+    }
+    for (new i; i < count; i++)
+    {
+        if (cdinfoGet(CDINFO_TRACK, i, name, 64) <= 0)
+        {
+            continue;
+        }
+        escape_sql(escaped, name);
+        sprintf(sql,
+                "UPDATE scei_jukebox SET songname = '%s', songname2 = '' WHERE format > -1 AND url LIKE '%s%s' AND trackno = %d",
+                escaped, path, "%", tracknos[i]);
+        if (0 == datSQLExec(sql))
+        {
+            wait_database();
+        }
+    }
+}
+
 /* Lists the tracks of the album of mode: rows of the database, the tracks of the CD or of the portable device. */
 query_album(mode)
 {
@@ -3844,6 +4008,10 @@ query_album(mode)
                     printf("!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!! %d %d %d\n", count, last, g_track_offset);
                     g_track_offset = 1;
                     count = last;
+                }
+                if (count > 0)
+                {
+                    start_cdinfo();
                 }
             }
         }

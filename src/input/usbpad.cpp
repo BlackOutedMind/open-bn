@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 
+#include "lib/resuid.h"
 #include "usbpad.h"
 
 /* usbdevfs of the 2.4 kernel (linux/usbdevice_fs.h). */
@@ -137,6 +138,23 @@ static UsbPad s_pads[MAX_PADS];
 static FILE *s_log;
 static int s_logLines;
 
+/* Opens path as root: bn runs with the effective uid 500 (jobinit2.cpp), and
+   only root may open a usbdevfs file read/write; root is taken for the open
+   alone. */
+static int open_as_root(const char *path, int flags)
+{
+	uid_t r, e, s;
+	int fd, err;
+
+	if (getresuid(&r, &e, &s) != 0 || setresuid(r, 0, s) != 0)
+		return open(path, flags, 0644);
+	fd = open(path, flags, 0644);
+	err = errno;
+	setresuid(r, e, s);
+	errno = err;
+	return fd;
+}
+
 /* What happens to each pad, line by line, for finding why one does not work. */
 static void usb_log(const char *fmt, ...)
 {
@@ -145,10 +163,17 @@ static void usb_log(const char *fmt, ...)
 	if (s_logLines >= LOG_LINES)
 		return;
 	if (s_log == 0) {
-		s_log = fopen(LOG_FILE, "w");
-		if (s_log == 0)
+		int fd = open_as_root(LOG_FILE, O_WRONLY | O_CREAT | O_TRUNC);
+
+		if (fd < 0)
 			return;
-		fcntl(fileno(s_log), F_SETFD, FD_CLOEXEC);
+		fcntl(fd, F_SETFD, FD_CLOEXEC);
+		s_log = fdopen(fd, "w");
+		if (s_log == 0) {
+			close(fd);
+			s_logLines = LOG_LINES;
+			return;
+		}
 	}
 	va_start(ap, fmt);
 	vfprintf(s_log, fmt, ap);
@@ -332,9 +357,16 @@ static void open_pad(int bus, int dev)
 	if (p == 0)
 		return;
 	sprintf(path, USB_ROOT "/%03d/%03d", bus, dev);
-	p->fd = open(path, O_RDWR);
-	if (p->fd < 0)
+	p->fd = open_as_root(path, O_RDWR);
+	if (p->fd < 0) {
+		static int s_lastFailed; /* bus and device last logged: this repeats at every scan */
+
+		if (s_lastFailed != (bus << 8 | dev)) {
+			s_lastFailed = bus << 8 | dev;
+			usb_log("%03d/%03d: open failed: %s", bus, dev, strerror(errno));
+		}
 		return;
+	}
 	fcntl(p->fd, F_SETFD, FD_CLOEXEC);
 	len = read(p->fd, desc, sizeof desc);
 	p->bus = bus;

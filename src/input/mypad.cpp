@@ -16,6 +16,29 @@
 
 int myPad::aOpenCount[2][8];
 
+/* Where the cross/circle swap is set: a first character '0' turns it off. */
+#define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
+
+/* 1 when cross confirms and circle goes back (the default), 0 for the
+   Japanese layout; read once, at the first packet. */
+static int s_swapCrossCircle = -1;
+
+static int swap_cross_circle()
+{
+	if (s_swapCrossCircle < 0) {
+		int fd = open(PAD_SWAP_FILE, O_RDONLY);
+		char c = '1';
+
+		if (fd >= 0) {
+			if (read(fd, &c, 1) != 1)
+				c = '1';
+			close(fd);
+		}
+		s_swapCrossCircle = c != '0';
+	}
+	return s_swapCrossCircle;
+}
+
 /* The driver struct ps2pad_act (len + 32 bytes of data); the driver uses
  * 6 of the 32 bytes (one per actuator). */
 struct myPadActReq {
@@ -390,6 +413,17 @@ void myPad::pad_button_read(unsigned short force)
 		m_bufMode = m_prevMode;
 	}
 	raw = m_bufBtn;
+	if (swap_cross_circle()) {
+		/* bn acts on circle as Enter and cross as Back: swapping the two in
+		   every packet makes the pad follow the cross-confirms layout in every
+		   page, the text input and the pressures alike. */
+		unsigned short bits = raw & 0x6000;
+
+		raw = (raw & ~0x6000) | ((bits & 0x2000) << 1) | ((bits & 0x4000) >> 1);
+		c = m_neutral[9];
+		m_neutral[9] = m_neutral[10];
+		m_neutral[10] = c;
+	}
 	merged = force | ~raw;
 	m_prevBtn = m_buttons[0].w;
 	m_buttons[0].w = merged;

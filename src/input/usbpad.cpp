@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -118,6 +119,7 @@ struct UsbPad {
 	int epIn, epOut; /* epOut 0: none */
 	int port;        /* PS2 port it is merged into */
 	int errors;
+	int reports; /* reports read, for the log */
 	int pending;     /* the IN URB is submitted */
 	UsbUrb urb;
 	unsigned char report[REPORT_MAX];
@@ -128,7 +130,33 @@ struct UsbPad {
 	unsigned char l2, r2;   /* analogue triggers, 0..255 */
 };
 
+#define LOG_FILE "/tmp/usbpad.log"
+#define LOG_LINES 300 /* the log stops there: a pad that keeps failing does not fill the disk */
+
 static UsbPad s_pads[MAX_PADS];
+static FILE *s_log;
+static int s_logLines;
+
+/* What happens to each pad, line by line, for finding why one does not work. */
+static void usb_log(const char *fmt, ...)
+{
+	va_list ap;
+
+	if (s_logLines >= LOG_LINES)
+		return;
+	if (s_log == 0) {
+		s_log = fopen(LOG_FILE, "w");
+		if (s_log == 0)
+			return;
+		fcntl(fileno(s_log), F_SETFD, FD_CLOEXEC);
+	}
+	va_start(ap, fmt);
+	vfprintf(s_log, fmt, ap);
+	va_end(ap);
+	fputc('\n', s_log);
+	fflush(s_log);
+	s_logLines++;
+}
 static int s_ready;
 static int s_frames;
 
@@ -180,8 +208,12 @@ static void pad_start(UsbPad *p)
 		unsigned char buf[17];
 		unsigned char on[4] = { 0x42, 0x0c, 0x00, 0x00 };
 
-		ctrl(p->fd, 0xa1, 0x01, 0x03f2, p->ifnum, buf, sizeof buf);
-		ctrl(p->fd, 0x21, 0x09, 0x03f4, p->ifnum, on, sizeof on);
+		int r1 = ctrl(p->fd, 0xa1, 0x01, 0x03f2, p->ifnum, buf, sizeof buf);
+		int e1 = errno;
+		int r2 = ctrl(p->fd, 0x21, 0x09, 0x03f4, p->ifnum, on, sizeof on);
+
+		usb_log("%03d/%03d: DualShock 3 start: get 0xF2 %d (%s), set 0xF4 %d (%s)", p->bus, p->dev, r1,
+		    r1 < 0 ? strerror(e1) : "ok", r2, r2 < 0 ? strerror(errno) : "ok");
 	} else if (p->type == PAD_X360 && p->epOut != 0) {
 		p->out[0] = 0x01;
 		p->out[1] = 0x03;
@@ -261,14 +293,27 @@ static int claim(UsbPad *p)
 
 	if (ioctl(p->fd, USBDEVFS_CLAIMINTERFACE, &ifnum) == 0)
 		return 1;
-	if (errno != EBUSY)
+	if (errno != EBUSY) {
+		usb_log("%03d/%03d: claim of interface %d failed: %s", p->bus, p->dev, p->ifnum, strerror(errno));
 		return 0;
+	}
 	req.ifno = p->ifnum;
 	req.ioctl_code = USBPAD_RELEASE;
 	req.data = 0;
-	if (ioctl(p->fd, USBDEVFS_IOCTL, &req) < 0)
+	if (ioctl(p->fd, USBDEVFS_IOCTL, &req) < 0) {
+		static int s_lastBusy; /* bus and device last logged: this repeats at every scan */
+
+		if (s_lastBusy == (p->bus << 8 | p->dev))
+			return 0;
+		s_lastBusy = p->bus << 8 | p->dev;
+		usb_log("%03d/%03d: interface %d busy and not released (usbpad module loaded?): %s", p->bus, p->dev,
+		    p->ifnum, strerror(errno));
 		return 0;
-	return ioctl(p->fd, USBDEVFS_CLAIMINTERFACE, &ifnum) == 0;
+	}
+	if (ioctl(p->fd, USBDEVFS_CLAIMINTERFACE, &ifnum) == 0)
+		return 1;
+	usb_log("%03d/%03d: claim after release failed: %s", p->bus, p->dev, strerror(errno));
+	return 0;
 }
 
 static void open_pad(int bus, int dev)
@@ -303,12 +348,17 @@ static void open_pad(int bus, int dev)
 	for (p->port = 0; p->port < MAX_PADS - 1 && !port_free(p->port); p->port++)
 		;
 	p->errors = 0;
+	p->reports = 0;
 	p->buttons = 0;
 	p->stick[0] = p->stick[1] = p->stick[2] = p->stick[3] = 128;
 	p->l2 = p->r2 = 0;
+	usb_log("%03d/%03d: pad type %d, interface %d, in 0x%02x, out 0x%02x, port %d", bus, dev, p->type, p->ifnum,
+	    p->epIn, p->epOut, p->port);
 	pad_start(p);
-	if (!submit_in(p))
+	if (!submit_in(p)) {
+		usb_log("%03d/%03d: first read failed: %s", bus, dev, strerror(errno));
 		pad_close(p);
+	}
 }
 
 /* Looks for new pads in every /proc/bus/usb/<bus>/<dev>. */
@@ -483,17 +533,31 @@ static void reap(UsbPad *p)
 
 	while (p->fd >= 0) {
 		if (ioctl(p->fd, USBDEVFS_REAPURBNDELAY, &done) < 0) {
-			if (errno != EAGAIN)
+			if (errno != EAGAIN) {
+				usb_log("%03d/%03d: gone (%s)", p->bus, p->dev, strerror(errno));
 				pad_close(p); /* unplugged */
+			}
 			return;
 		}
 		if (done != &p->urb)
 			continue; /* the LED request */
 		p->pending = 0;
 		if (p->urb.status == 0 && p->urb.actual_length > 0) {
+			if (p->reports < 3) {
+				char hex[3 * 20 + 1];
+				int i, n = p->urb.actual_length < 20 ? p->urb.actual_length : 20;
+
+				for (i = 0; i < n; i++)
+					sprintf(hex + 3 * i, " %02x", p->report[i]);
+				hex[3 * n] = 0;
+				usb_log("%03d/%03d: report of %d bytes:%s", p->bus, p->dev, p->urb.actual_length, hex);
+			}
+			p->reports++;
 			parse(p, p->report, p->urb.actual_length);
 			p->errors = 0;
 		} else {
+			usb_log("%03d/%03d: read failed: status %d, length %d", p->bus, p->dev, p->urb.status,
+			    p->urb.actual_length);
 			unsigned int ep = p->epIn;
 
 			if (p->urb.status == -EPIPE)
@@ -504,6 +568,7 @@ static void reap(UsbPad *p)
 			}
 		}
 		if (!submit_in(p)) {
+			usb_log("%03d/%03d: read failed to restart: %s", p->bus, p->dev, strerror(errno));
 			pad_close(p);
 			return;
 		}

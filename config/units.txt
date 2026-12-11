@@ -66,6 +66,7 @@ src/natives/natives_err2.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions 
 src/natives/natives_msgbox.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
 src/natives/natives_msg.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
 src/natives/natives_play.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
+src/natives/natives_cdinfo.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
 src/natives/shortcutextension.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
 src/script/utf8ucs4.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
 src/natives/sndextension.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG

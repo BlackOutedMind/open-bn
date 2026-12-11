@@ -1,0 +1,95 @@
+# Changes to dropbear for the PS2, applied by tools/build_ssh.py (patch -p1 in the source tree).
+
+diff --git a/src/scp.c b/src/scp.c
+index 25190f12..0d463520 100644
+--- a/src/scp.c
++++ b/src/scp.c
+@@ -325,7 +325,7 @@ main(int argc, char **argv)
+ #endif
+ {
+ 	int ch, fflag, tflag, status;
+-	double speed;
++	long speed; /* PS2: no floating point (gcc 2.95 would call the soft-float double routines) */
+ 	char *targ, *endp;
+ 	extern char *optarg;
+ 	extern int optind;
+@@ -361,7 +361,7 @@ main(int argc, char **argv)
+ 			fprintf(stderr, "Note: -B option is disabled in this version of scp");
+ 			break;
+ 		case 'l':
+-			speed = strtod(optarg, &endp);
++			speed = strtol(optarg, &endp, 10);
+ 			if (speed <= 0 || *endp != '\0')
+ 				usage();
+ 			limit_rate = speed * 1024;
+@@ -563,6 +563,7 @@ tolocal(int argc, char **argv)
+ {
+ 	int i, len;
+ 	char *bp, *host, *src, *suser;
++	char *dest; /* PS2: declared here for gcc 2.95 (C89) */
+ 	arglist alist;
+ 
+ 	memset(&alist, '\0', sizeof(alist));
+@@ -595,7 +596,7 @@ tolocal(int argc, char **argv)
+ 				suser = NULL;
+ 		}
+ 
+-		char *dest = *(argv + argc - 1);
++		dest = *(argv + argc - 1);
+ 		if (iamrecursive) {
+ 			/* Destination must not exist */
+ 			if (!(access(dest, F_OK) == -1 && errno == ENOENT)) {
+@@ -1072,7 +1073,7 @@ bwlimit(int amount)
+ 		return;
+ 
+ 	lamt *= 8;
+-	waitlen = (double)1000000L * lamt / limit_rate;
++	waitlen = (uint64_t)1000000L * lamt / limit_rate;
+ 
+ 	bwstart.tv_sec = waitlen / 1000000L;
+ 	bwstart.tv_usec = waitlen % 1000000L;
+diff --git a/src/sshpty.c b/src/sshpty.c
+index 9f12d677..8bb2ad13 100644
+--- a/src/sshpty.c
++++ b/src/sshpty.c
+@@ -101,10 +101,11 @@ pty_allocate(int *ptyfd, int *ttyfd, char *namebuf, int namebuflen)
+ 	int ptm;
+ 	char *pts;
+ 
+-	ptm = open("/dev/ptmx", O_RDWR | O_NOCTTY);
++	/* PS2: glibc's getpt() opens /dev/ptmx when devpts is mounted, else a BSD /dev/pty?? */
++	ptm = getpt();
+ 	if (ptm < 0) {
+ 		dropbear_log(LOG_WARNING,
+-				"pty_allocate: /dev/ptmx: %.100s", strerror(errno));
++				"pty_allocate: getpt: %.100s", strerror(errno));
+ 		return 0;
+ 	}
+ 	if (grantpt(ptm) < 0) {
+@@ -121,6 +122,8 @@ pty_allocate(int *ptyfd, int *ttyfd, char *namebuf, int namebuflen)
+ 	if (pts == NULL) {
+ 		dropbear_log(LOG_WARNING,
+ 				"Slave pty side name could not be obtained.");
++		close(ptm);
++		return 0;
+ 	}
+ 	strlcpy(namebuf, pts, namebuflen);
+ 	*ptyfd = ptm;
+diff --git a/src/svr-auth.c b/src/svr-auth.c
+index ca19382d..8558178a 100644
+--- a/src/svr-auth.c
++++ b/src/svr-auth.c
+@@ -312,6 +312,13 @@ static int checkusername(const char *username, unsigned int userlen) {
+ 		usershell = "/bin/sh";
+ 	}
+ 
++	/* PS2: /etc/shells is on the read-only root and may not list root's shell; any shell that
++	 * can be run is accepted. */
++	if (access(usershell, X_OK) == 0) {
++		TRACE(("executable shell"))
++		return DROPBEAR_SUCCESS;
++	}
++
+ 	/* check the shell is valid. If /etc/shells doesn't exist, getusershell()
+ 	 * should return some standard shells like "/bin/sh" and "/bin/csh" (this
+ 	 * is platform-specific) */

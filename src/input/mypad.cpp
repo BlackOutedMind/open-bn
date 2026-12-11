@@ -118,6 +118,10 @@ static int s_pressModeStat;
 static int s_actAlignStat;
 static myPadActReq s_initActReq;
 static int s_setActStat;
+
+/* Failed attempts to enter the pressure mode, per port and slot (state 77). */
+#define PAD_PRESS_TRIES 3
+static int s_pressFails[2][8];
 static myPadActReq s_actReq;
 
 /* Clears the 2x8 open refcount table. */
@@ -238,6 +242,7 @@ void myPad::GetData(unsigned short force)
 		m_pressMode = 0;
 		ioctl(m_fd, PS2PAD_IOCGETSTAT, &m_readMode);
 		if (m_readMode == 0) {
+			s_pressFails[m_port][m_slot] = 0;
 			pad_button_read(force);
 			break;
 		}
@@ -321,10 +326,20 @@ void myPad::GetData(unsigned short force)
 	case 77:
 		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_pressModeStat);
 		if (s_pressModeStat == 1) {
-			m_state = 0;
+			/* The pad says it has a pressure mode but refuses to enter
+			   it (the 8BitDo Retro Receiver for PS does, until its
+			   SELECT+UP+R1+L1 combo). The original started over from 0
+			   for ever, never reading the buttons; after a few tries,
+			   use the pad in plain analog mode, as for a pad without
+			   pressures (state 70). */
+			if (++s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES)
+				m_state = 0;
+			else
+				m_state = 99;
 			break;
 		}
 		if (s_pressModeStat == 0) {
+			s_pressFails[m_port][m_slot] = 0;
 			m_pressMode = 1;
 			m_state = 80;
 			break;

@@ -55,7 +55,7 @@ VERSION = '''#define UTS_RELEASE "2.4.17_mvl21"
 #define KERNEL_VERSION(a,b,c) (((a) << 16) + ((b) << 8) + (c))
 '''
 CFLAGS = ('-D__KERNEL__ -DMODULE -O2 -Wall -Wstrict-prototypes -fno-strict-aliasing -fno-common '
-          '-fomit-frame-pointer -G 0 -mno-abicalls -fno-pic -mlong-calls -mips2')
+          '-fomit-frame-pointer -G 0 -mno-abicalls -fno-pic -mlong-calls -mcpu=r5900 -mips2 -pipe')
 
 
 def fail(msg):
@@ -127,7 +127,7 @@ def build():
         flags += ' -DMODVERSIONS -include linux/modversions.h'
     name = os.path.splitext(os.path.basename(SRC))[0]
     s, o = f'{OUT}/{name}.s', f'{OUT}/{name}.o'
-    for cmd in (f'{TOOL}/gcc -B{TOOL}/ -S {flags} -nostdinc -I{INC} -I{GINCLUDE} -o {s} {SRC}', f'{AS} -mips2 -m5900 -o {o} {s}'):
+    for cmd in (f'{TOOL}/gcc -B{TOOL}/ -S {flags} -nostdinc -I{INC}/asm/gcc -I{INC} -I{GINCLUDE} -o {s} {SRC}', f'{AS} -mips2 -m5900 -o {o} {s}'):
         r = subprocess.run(cmd, shell=True)
         if r.returncode:
             fail(f'{SRC}: build failed')

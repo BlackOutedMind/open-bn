@@ -39,6 +39,40 @@ static int swap_cross_circle()
 	return s_swapCrossCircle;
 }
 
+/* Pad debug log: when PAD_DEBUG_FILE exists, every change of the init state,
+   of the port state or of the packet mode byte is appended to PAD_DEBUG_LOG
+   (at most PAD_DEBUG_MAX lines, so a looping pad cannot fill /tmp). */
+#define PAD_DEBUG_FILE "/opt0/bn/sysconf/paddebug"
+#define PAD_DEBUG_LOG "/tmp/paddebug.log"
+#define PAD_DEBUG_MAX 3000
+
+static int s_padDebug = -1;
+static int s_padDebugLines;
+
+static void pad_debug(const char *fmt, int a, int b, int c, int d, int e,
+		      int f, int g, int h)
+{
+	FILE *fp;
+
+	if (s_padDebug < 0) {
+		int fd = open(PAD_DEBUG_FILE, O_RDONLY);
+
+		s_padDebug = fd >= 0;
+		if (fd >= 0)
+			close(fd);
+	}
+	if (!s_padDebug || s_padDebugLines >= PAD_DEBUG_MAX)
+		return;
+	fp = fopen(PAD_DEBUG_LOG, "a");
+	if (fp == NULL)
+		return;
+	if (++s_padDebugLines == PAD_DEBUG_MAX)
+		fprintf(fp, "log full, stopping\n");
+	else
+		fprintf(fp, fmt, a, b, c, d, e, f, g, h);
+	fclose(fp);
+}
+
 /* The driver struct ps2pad_act (len + 32 bytes of data); the driver uses
  * 6 of the 32 bytes (one per actuator). */
 struct myPadActReq {
@@ -50,6 +84,7 @@ struct myPadActReq {
 };
 
 /* Pad driver request results, one per step of the init sequence. */
+static int s_modeCount;  /* number of modes the pad offers (state 40) */
 static int s_setModeStat;
 static int s_pressModeInfo;
 static int s_pressModeStat;
@@ -162,6 +197,10 @@ myPad::~myPad()
  */
 void myPad::GetData(unsigned short force)
 {
+	int oldState = m_state;
+	int oldReadMode = m_readMode;
+	int oldMode = m_prevMode;
+
 	if (m_fd < 0)
 		return;
 
@@ -216,6 +255,7 @@ void myPad::GetData(unsigned short force)
 		req.term = 4;
 		req.offs = -1;
 		ioctl(m_fd, PS2PAD_IOCMODEINFO, &req);
+		s_modeCount = req.result;
 		if (req.result == 0) {
 			m_state = 99;
 			break;
@@ -277,7 +317,11 @@ void myPad::GetData(unsigned short force)
 	case 81:
 		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_actAlignStat);
 		if (s_actAlignStat == 1) {
-			m_state = 0;
+			/* The pad refused the actuator layout (no motors, or an
+			   adapter that does not take the command): go on without
+			   rumble. The original went back to 0 here, which loops for
+			   ever on such a pad and never reads its buttons. */
+			m_state = 99;
 			break;
 		}
 		if (s_actAlignStat != 0) {
@@ -298,7 +342,10 @@ void myPad::GetData(unsigned short force)
 	case 83:
 		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_setActStat);
 		if (s_setActStat == 1) {
-			m_state = m_state - 1;
+			/* Failed: send again, but give up after 31 tries (the
+			   original resent for ever, the buttons never read). */
+			m_retry = m_retry + 1;
+			m_state = m_retry < 31 ? m_state - 1 : 99;
 			break;
 		}
 		if (s_setActStat == 0) {
@@ -326,6 +373,19 @@ void myPad::GetData(unsigned short force)
 		m_lastMode = m_prevMode;
 		break;
 	}
+	if (m_state != oldState || m_readMode != oldReadMode
+	    || m_prevMode != oldMode)
+		pad_debug("port %d slot %d: state %d -> %d, port stat %d, id %d, "
+			  "mode byte 0x%02x, req stat %d\n", m_port, m_slot,
+			  oldState, m_state, m_readMode, m_padId, m_prevMode,
+			  oldState == 42 ? s_setModeStat
+			  : oldState == 70 ? s_pressModeInfo
+			  : oldState == 77 ? s_pressModeStat
+			  : oldState == 81 ? s_actAlignStat
+			  : oldState == 83 ? s_setActStat
+			  : oldState == 40 ? s_modeCount
+			  : oldState == 1 || oldState == 2 ? m_modeInfo.result
+			  : -1);
 	_MakeSmooth();
 }
 

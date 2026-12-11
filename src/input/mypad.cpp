@@ -10,33 +10,99 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <errno.h>
 #include <linux/ps2/pad.h>   /* PS2PAD_IOCSETACTALIGN */
 
 #include "mypad.h"
+#include "lib/resuid.h"
 
 int myPad::aOpenCount[2][8];
 
-/* Where the cross/circle swap is set: a first character '0' turns it off. */
+/* Opens path as root: bn runs with the effective uid 500 (jobinit2.cpp), which
+   may not read /opt0/bn/sysconf; root is taken for the open alone. */
+static int open_as_root(const char *path, int flags)
+{
+	uid_t r, e, s;
+	int fd, err;
+
+	if (getresuid(&r, &e, &s) != 0 || setresuid(r, 0, s) != 0)
+		return open(path, flags, 0644);
+	fd = open(path, flags, 0644);
+	err = errno;
+	setresuid(r, e, s);
+	errno = err;
+	return fd;
+}
+
+/* Where the cross/circle swap is set, by its first character: '0' off, '1'
+   on for every pad, anything else (or no file) on except for a pad that
+   claims a pressure mode but refuses it: the 8BitDo Retro Receiver for PS in
+   its default, white LED mode, which already sends cross and circle swapped.
+   A DualShock 1 (no pressure mode at all) is still swapped. */
 #define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
 
-/* 1 when cross confirms and circle goes back (the default), 0 for the
-   Japanese layout; read once, at the first packet. */
+/* 1 when cross confirms and circle goes back, 0 for the Japanese layout, 2
+   (the default) for 1 with the 8BitDo exception above; read once, at the
+   first packet. */
 static int s_swapCrossCircle = -1;
 
 static int swap_cross_circle()
 {
 	if (s_swapCrossCircle < 0) {
-		int fd = open(PAD_SWAP_FILE, O_RDONLY);
-		char c = '1';
+		int fd = open_as_root(PAD_SWAP_FILE, O_RDONLY);
+		char c = '2';
 
 		if (fd >= 0) {
 			if (read(fd, &c, 1) != 1)
-				c = '1';
+				c = '2';
 			close(fd);
 		}
-		s_swapCrossCircle = c != '0';
+		s_swapCrossCircle = c == '0' ? 0 : c == '1' ? 1 : 2;
 	}
 	return s_swapCrossCircle;
+}
+
+/* Pad debug log: when PAD_DEBUG_FILE exists, every change of the init state,
+   of the port state or of the packet mode byte is appended to PAD_DEBUG_LOG
+   (at most PAD_DEBUG_MAX lines, so a looping pad cannot fill /tmp). */
+#define PAD_DEBUG_FILE "/opt0/bn/sysconf/paddebug"
+#define PAD_DEBUG_LOG "/tmp/paddebug.log"
+#define PAD_DEBUG_MAX 3000
+
+static int s_padDebug = -1;
+static int s_padDebugLines;
+static FILE *s_padDebugLog;
+
+static void pad_debug(const char *fmt, int a, int b, int c, int d, int e, int f, int g, int h)
+{
+	if (s_padDebug < 0) {
+		int fd = open_as_root(PAD_DEBUG_FILE, O_RDONLY);
+
+		s_padDebug = 0;
+		if (fd >= 0) {
+			close(fd);
+			/* A new log for every start of bn. */
+			fd = open_as_root(PAD_DEBUG_LOG, O_WRONLY | O_CREAT | O_TRUNC);
+			if (fd >= 0) {
+				fcntl(fd, F_SETFD, FD_CLOEXEC);
+				s_padDebugLog = fdopen(fd, "w");
+				if (s_padDebugLog == NULL)
+					close(fd);
+			}
+			s_padDebug = s_padDebugLog != NULL;
+			if (s_padDebug) {
+				fprintf(s_padDebugLog, "bn pad debug, built " __DATE__ " " __TIME__ "\n");
+				fflush(s_padDebugLog);
+			}
+		}
+	}
+	if (!s_padDebug || s_padDebugLines >= PAD_DEBUG_MAX)
+		return;
+	if (++s_padDebugLines == PAD_DEBUG_MAX)
+		fprintf(s_padDebugLog, "log full, stopping\n");
+	else
+		fprintf(s_padDebugLog, fmt, a, b, c, d, e, f, g, h);
+	fflush(s_padDebugLog);
 }
 
 /* The driver struct ps2pad_act (len + 32 bytes of data); the driver uses
@@ -50,12 +116,17 @@ struct myPadActReq {
 };
 
 /* Pad driver request results, one per step of the init sequence. */
+static int s_modeCount;  /* number of modes the pad offers (state 40) */
 static int s_setModeStat;
 static int s_pressModeInfo;
 static int s_pressModeStat;
 static int s_actAlignStat;
 static myPadActReq s_initActReq;
 static int s_setActStat;
+
+/* Failed attempts to enter the pressure mode, per port and slot (state 77). */
+#define PAD_PRESS_TRIES 3
+static int s_pressFails[2][8];
 static myPadActReq s_actReq;
 
 /* Clears the 2x8 open refcount table. */
@@ -162,6 +233,10 @@ myPad::~myPad()
  */
 void myPad::GetData(unsigned short force)
 {
+	int oldState = m_state;
+	int oldReadMode = m_readMode;
+	int oldMode = m_prevMode;
+
 	if (m_fd < 0)
 		return;
 
@@ -172,6 +247,7 @@ void myPad::GetData(unsigned short force)
 		m_pressMode = 0;
 		ioctl(m_fd, PS2PAD_IOCGETSTAT, &m_readMode);
 		if (m_readMode == 0) {
+			s_pressFails[m_port][m_slot] = 0;
 			pad_button_read(force);
 			break;
 		}
@@ -216,6 +292,7 @@ void myPad::GetData(unsigned short force)
 		req.term = 4;
 		req.offs = -1;
 		ioctl(m_fd, PS2PAD_IOCMODEINFO, &req);
+		s_modeCount = req.result;
 		if (req.result == 0) {
 			m_state = 99;
 			break;
@@ -254,10 +331,20 @@ void myPad::GetData(unsigned short force)
 	case 77:
 		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_pressModeStat);
 		if (s_pressModeStat == 1) {
-			m_state = 0;
+			/* The pad says it has a pressure mode but refuses to enter
+			   it (the 8BitDo Retro Receiver for PS does, until its
+			   SELECT+UP+R1+L1 combo). The original started over from 0
+			   for ever, never reading the buttons; after a few tries,
+			   use the pad in plain analog mode, as for a pad without
+			   pressures (state 70). */
+			if (++s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES)
+				m_state = 0;
+			else
+				m_state = 99;
 			break;
 		}
 		if (s_pressModeStat == 0) {
+			s_pressFails[m_port][m_slot] = 0;
 			m_pressMode = 1;
 			m_state = 80;
 			break;
@@ -277,7 +364,11 @@ void myPad::GetData(unsigned short force)
 	case 81:
 		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_actAlignStat);
 		if (s_actAlignStat == 1) {
-			m_state = 0;
+			/* The pad refused the actuator layout (no motors, or an
+			   adapter that does not take the command): go on without
+			   rumble. The original went back to 0 here, which loops for
+			   ever on such a pad and never reads its buttons. */
+			m_state = 99;
 			break;
 		}
 		if (s_actAlignStat != 0) {
@@ -298,7 +389,10 @@ void myPad::GetData(unsigned short force)
 	case 83:
 		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_setActStat);
 		if (s_setActStat == 1) {
-			m_state = m_state - 1;
+			/* Failed: send again, but give up after 31 tries (the
+			   original resent for ever, the buttons never read). */
+			m_retry = m_retry + 1;
+			m_state = m_retry < 31 ? m_state - 1 : 99;
 			break;
 		}
 		if (s_setActStat == 0) {
@@ -326,6 +420,18 @@ void myPad::GetData(unsigned short force)
 		m_lastMode = m_prevMode;
 		break;
 	}
+	if (m_state != oldState || m_readMode != oldReadMode || m_prevMode != oldMode || s_padDebug < 0)
+		pad_debug("port %d slot %d: state %d -> %d, port stat %d, id %d, "
+		          "mode byte 0x%02x, req stat %d\n",
+		    m_port, m_slot, oldState, m_state, m_readMode, m_padId, m_prevMode,
+		    oldState == 42                       ? s_setModeStat
+		        : oldState == 70                 ? s_pressModeInfo
+		        : oldState == 77                 ? s_pressModeStat
+		        : oldState == 81                 ? s_actAlignStat
+		        : oldState == 83                 ? s_setActStat
+		        : oldState == 40                 ? s_modeCount
+		        : oldState == 1 || oldState == 2 ? m_modeInfo.result
+		                                         : -1);
 	_MakeSmooth();
 }
 
@@ -413,7 +519,7 @@ void myPad::pad_button_read(unsigned short force)
 		m_bufMode = m_prevMode;
 	}
 	raw = m_bufBtn;
-	if (swap_cross_circle()) {
+	if (swap_cross_circle() == 1 || (swap_cross_circle() == 2 && s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES)) {
 		/* bn acts on circle as Enter and cross as Back: swapping the two in
 		   every packet makes the pad follow the cross-confirms layout in every
 		   page, the text input and the pressures alike. */

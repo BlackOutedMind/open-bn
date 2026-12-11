@@ -35,6 +35,7 @@ SRC = 'kernel/usbpad/usbpad.c'
 
 TOOL = f'{ROOT}/docker/toolchain/sony'
 AS = f'{ROOT}/docker/toolchain/sonybinutils/mipsEEel-linux-as'
+GINCLUDE = f'{ROOT}/docker/toolchain/include/ginclude'  # gcc's own headers (stdarg.h), make headers
 
 # What the PSBBN kernel has that the headers of a module look at.
 AUTOCONF = '''#define CONFIG_MIPS 1
@@ -78,13 +79,13 @@ def fetch():
         if sha1(TAR + '.part') != TAR_SHA1:
             fail(f'{URL}: unexpected content (SHA1 {sha1(TAR + ".part")})')
         os.replace(TAR + '.part', TAR)
-    if os.path.exists(f'{INC}/linux/version.h'):
+    if os.path.exists(f'{INC}/linux/version.h') and os.path.exists(f'{INC}/asm-generic/pgtable.h'):
         return
     shutil.rmtree(f'{OUT}/linux', ignore_errors=True)
     os.makedirs(f'{OUT}/linux', exist_ok=True)
     with tarfile.open(TAR) as t:
         members = [m for m in t.getmembers()
-                   if m.name.startswith(f'{TOP}/include/linux/') or m.name.startswith(f'{TOP}/include/asm-mips/')]
+                   if m.name.startswith(tuple(f'{TOP}/include/{d}/' for d in ('linux', 'asm-mips', 'asm-generic')))]
         for m in members:
             m.name = m.name[len(TOP) + 1:]
             if m.issym() or m.islnk() or not (m.isfile() or m.isdir()):
@@ -113,7 +114,7 @@ def modversions():
 def build():
     if not os.path.exists(f'{INC}/linux/version.h'):
         fail(f'no kernel headers in {INC}: run python3 tools/build_kmod.py --fetch (make kmod)')
-    for p in (f'{TOOL}/gcc', AS):
+    for p in (f'{TOOL}/gcc', AS, f'{GINCLUDE}/stdarg.h'):
         if not os.path.exists(p):
             fail(f'{p} missing: run make bootstrap')
     flags = CFLAGS
@@ -126,7 +127,7 @@ def build():
         flags += ' -DMODVERSIONS -include linux/modversions.h'
     name = os.path.splitext(os.path.basename(SRC))[0]
     s, o = f'{OUT}/{name}.s', f'{OUT}/{name}.o'
-    for cmd in (f'{TOOL}/gcc -B{TOOL}/ -S {flags} -I{INC} -o {s} {SRC}', f'{AS} -mips2 -m5900 -o {o} {s}'):
+    for cmd in (f'{TOOL}/gcc -B{TOOL}/ -S {flags} -nostdinc -I{INC} -I{GINCLUDE} -o {s} {SRC}', f'{AS} -mips2 -m5900 -o {o} {s}'):
         r = subprocess.run(cmd, shell=True)
         if r.returncode:
             fail(f'{SRC}: build failed')

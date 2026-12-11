@@ -414,18 +414,11 @@ static int read_cache(const char *discid, char *buf, int max)
 	return len;
 }
 
-/* Writes the xmcd entry to the cache. bn runs as an ordinary user, so the thread takes root for the write; the
-   uids of a thread are its own, the rest of bn keeps its user. */
 static void write_cache(const char *discid, const char *text, int len)
 {
 	char path[64];
-	uid_t ruid;
-	uid_t euid;
-	uid_t suid;
-	int root;
 	int fd;
 
-	root = getresuid(&ruid, &euid, &suid) == 0 && euid != 0 && setresuid(ruid, 0, suid) == 0;
 	mkdir(CDINFO_CACHE_DIR, 0755);
 	snprintf(path, sizeof(path), "%s/%s", CDINFO_CACHE_DIR, discid);
 	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -434,8 +427,6 @@ static void write_cache(const char *discid, const char *text, int len)
 			unlink(path);
 		close(fd);
 	}
-	if (root)
-		setresuid(ruid, euid, suid);
 }
 
 /* Looks the disc up: cache first, then "cddb query" and "cddb read" on the server. */
@@ -540,10 +531,18 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	return CDINFO_FOUND;
 }
 
+/* bn runs as an ordinary user, which cannot read /opt0/bn/sysconf or write /opt0/bn: the thread takes root for the
+   lookup. The uids of a thread are its own, the rest of bn keeps its user. */
 static void *cdinfo_thread(void *)
 {
 	char *reply = (char *)malloc(CDINFO_REPLY_MAX);
 	int state;
+	uid_t ruid;
+	uid_t euid;
+	uid_t suid;
+	int root;
+
+	root = getresuid(&ruid, &euid, &suid) == 0 && euid != 0 && setresuid(ruid, 0, suid) == 0;
 
 	for (;;) {
 		state = reply ? cdinfo_lookup(&s_work, reply) : CDINFO_ERR_NETWORK;
@@ -561,6 +560,8 @@ static void *cdinfo_thread(void *)
 		pthread_mutex_unlock(&s_lock);
 		break;
 	}
+	if (root)
+		setresuid(ruid, euid, suid);
 	free(reply);
 	return 0;
 }

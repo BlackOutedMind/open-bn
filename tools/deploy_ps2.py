@@ -6,8 +6,8 @@ Usage: .venv/bin/python tools/deploy_ps2.py HOST [PART ...] [--no-reboot]
        .venv/bin/python tools/deploy_ps2.py HOST --rollback [--no-reboot]
        (on the host, from the repository root, after make build; `make venv` installs telnetlib3)
 
-PART is bn, script or the name of a module in build/modules/ (top, photo, ...); without any, every
-part that was built is installed. The steps are those of docs/building.md, run for you:
+PART is bn, script, ssh or the name of a module in build/modules/ (top, photo, ...); without any,
+every part that was built is installed, except ssh, installed only when named (`make ssh`). The steps are those of docs/building.md, run for you:
 
 1. build/ is served over HTTP on the address this machine uses to reach the console;
 2. a telnet session (user and password from PS2_USER and PS2_PASSWORD, default those of the
@@ -20,8 +20,13 @@ part that was built is installed. The steps are those of docs/building.md, run f
    - the scripts are unpacked and the XMLs made to name the .amx files;
 3. the console restarts (--no-reboot: it does not, and the new bn runs from the next start).
 
+ssh (build/ssh/, tools/build_ssh.py) installs the SSH server in /opt0/ssh/: dropbearmulti and
+tools/ssh/sshd.sh, adds `sh /opt0/ssh/sshd.sh` to /opt0/bn/autostart.sh (which bn runs when it
+starts), stops a dropbear that runs and starts the new one (docs/ssh.md).
+
 --rollback puts back the XMLs, then every <file>.orig, removes the files listed in
-deploy-added.txt, and restarts. The .orig files stay, so a later deploy still keeps the originals.
+deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start), and
+restarts. The .orig files stay, so a later deploy still keeps the originals.
 Only the .orig files of an earlier deploy are taken as originals: never copy a build over them.
 """
 import asyncio
@@ -60,6 +65,22 @@ get() {
   mv "$2.new" "$2"
   echo "deploy     $2"
 }
+'''
+
+SSH = r'''mkdir -p /opt0/ssh
+P=/var/run/dropbear.pid
+if [ -s $P ]; then kill `cat $P` 2>/dev/null || true; rm -f $P; sleep 1; fi
+get ssh/dropbearmulti /opt0/ssh/dropbearmulti 755
+get ssh/sshd.sh /opt0/ssh/sshd.sh 755
+S=$B/autostart.sh
+grep -qx 'sh /opt0/ssh/sshd.sh' $S 2>/dev/null || echo 'sh /opt0/ssh/sshd.sh' >> $S
+echo "deploy     $S starts it at boot"
+echo "start      dropbear (the first time it makes the host keys: wait a few seconds)"
+sh /opt0/ssh/sshd.sh || true
+sleep 1
+[ -s $P ] && kill -0 `cat $P` || { echo "error: dropbear did not start, /tmp/dropbear.log:"; tail -5 /tmp/dropbear.log; exit 1; }
+echo "running    dropbear, pid `cat $P`, port 22"
+for k in /opt0/ssh/dropbear_*_host_key; do /opt0/ssh/dropbearkey -y -f $k | grep -i fingerprint || true; done
 '''
 
 SCRIPTS = r'''cd $B/script
@@ -104,13 +125,26 @@ def built_parts():
     return parts
 
 
+def ssh_built():
+    return os.path.exists(f'{BUILD}/ssh/dropbearmulti')
+
+
+def stage_ssh():
+    """tools/ssh/sshd.sh next to dropbearmulti, served with it."""
+    with open(os.path.join(ROOT, 'tools', 'ssh', 'sshd.sh')) as f, \
+            open(f'{BUILD}/ssh/sshd.sh', 'w', newline='\n') as out:
+        out.write(f.read())
+
+
 def deploy_script(url, parts):
     lines = [f'U={url}', PRELUDE]
     for p in parts:
         if p == 'bn':
             lines.append('get bn.elf $B/bn 755')
-        elif p != 'script':
+        elif p not in ('script', 'ssh'):
             lines.append(f'get modules/{p}.so $B/modules/{p}.so 700')
+    if 'ssh' in parts:
+        lines.append(SSH)
     if 'script' in parts:  # last: only a bn that loads plain modules opens these pages
         lines.append(SCRIPTS)
     return '\n'.join(lines) + '\n'
@@ -169,10 +203,13 @@ def main():
     os.chdir(ROOT)
     if not rollback:
         built = built_parts()
-        unknown = [p for p in parts if p not in built]
+        unknown = [p for p in parts if p not in built and not (p == 'ssh' and ssh_built())]
         if unknown:
-            sys.exit(f'error: not built: {", ".join(unknown)} (built: {", ".join(built) or "nothing, run make build"})')
+            sys.exit(f'error: not built: {", ".join(unknown)} (built: {", ".join(built) or "nothing, run make build"})'
+                     + ('; ssh: run make ssh-build' if 'ssh' in unknown else ''))
         parts = parts or built
+        if 'ssh' in parts:
+            stage_ssh()
         if not parts:
             sys.exit('error: nothing built: run make build')
     try:

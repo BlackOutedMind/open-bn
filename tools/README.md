@@ -25,6 +25,14 @@ Makefile target shown.
   runs them and reports which passed.
   - `.venv/bin/python tools/test_ps2.py HOST [--keep]`
 
+## SSH on the console (`make ssh PS2=<address>`; docs/ssh.md)
+
+- **`build_ssh.py`** `make ssh-build`: clones the pinned dropbear (`--fetch`, on the host), then [container]
+  patches it and builds `build/ssh/dropbearmulti` with the toolchain of `bn`.
+  - `python3 tools/build_ssh.py --fetch`, then `python3 tools/build_ssh.py [-jN] [--compile-only]`
+- **`ssh/sshd.sh`**: installed as `/opt0/ssh/sshd.sh`: makes the host keys once and starts dropbear.
+- `deploy_ps2.py HOST ssh` installs and starts it (`make ssh`).
+
 ## Formatter (`make format`)
 
 - **`format.py`** [container] `make format`: Format the sources of src/ and tests/ with clang-format 23.1.5,

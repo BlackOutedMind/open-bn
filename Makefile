@@ -8,11 +8,13 @@
 #   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> and restart it; P="bn top ..."
 #                          installs only those parts (docs/building.md)
 #   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced, and restart it
+#   make ssh PS2=<ip>      build the SSH server (dropbear) and install and start it on the PS2 at <ip>
+#                          (docs/ssh.md); make ssh-build only builds it, into build/ssh/
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
 DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
 
-.PHONY: build compare test deploy rollback need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
+.PHONY: build compare test deploy rollback ssh ssh-build need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
 ## Build
 
@@ -49,6 +51,17 @@ deploy: build need-ps2
 # Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
 rollback: need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
+
+# The SSH server of the console: dropbear, built with the toolchain of bn (tools/build_ssh.py) into
+# build/ssh/dropbearmulti, installed in /opt0/ssh/ and started (tools/deploy_ps2.py, no restart);
+# bn starts it at every boot through /opt0/bn/autostart.sh, once a bn of this tree is deployed.
+ssh-build:
+	@python3 tools/fetch.py
+	@python3 tools/build_ssh.py --fetch
+	@$(DOCKER) python3 tools/build_ssh.py
+
+ssh: ssh-build need-ps2
+	@.venv/bin/python tools/deploy_ps2.py $(PS2) ssh --no-reboot
 
 need-ps2:
 	@[ -n "$(PS2)" ] || { echo "error: PS2=<address of the console> missing (see docs/building.md)" >&2; exit 2; }

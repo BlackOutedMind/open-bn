@@ -211,6 +211,15 @@ static void appPreInit(int mode)
 	}
 }
 
+/* Runs /opt0/bn/autostart.sh in the background, if there is one: the start-up commands of the
+   console's own additions (make ssh adds the SSH server), since /etc/rc.d is on the read-only root
+   file system. Once per start of bn, before it installs its signal handlers. */
+static void appAutostart()
+{
+	if (access("/opt0/bn/autostart.sh", R_OK) == 0)
+		system("/bin/sh /opt0/bn/autostart.sh </dev/null >/dev/null 2>&1 &");
+}
+
 /* System initialization, then launcher() runs again for as long as
    something sets launcher_switching back to 1; finally the console reboots. */
 int main(int argc, char **argv)
@@ -222,6 +231,7 @@ int main(int argc, char **argv)
 	setrlimit(RLIMIT_CORE, &core);
 	appPreInit(0);
 	appParseArgs(argc, argv);
+	appAutostart();
 	appInitInterupt();
 	Variables::Initialize();
 

@@ -19,12 +19,12 @@ pad that never gets through 40-83 looks dead in bn.
 ## The debug log
 
 ```sh
-touch /opt0/bn/sysconf/paddebug      # turn it on, then restart bn
+touch /opt0/bn/sysconf/paddebug      # turn it on, then restart bn (bn opens both files as root)
 cat /tmp/paddebug.log
 rm /opt0/bn/sysconf/paddebug /tmp/paddebug.log   # turn it off
 ```
 
-One line per change of state, port state or mode byte:
+The first line names the build date of bn. Then one line per change of state, port state or mode byte:
 
 ```
 port 0 slot 0: state 81 -> 99, port stat 1, id 7, mode byte 0x79, req stat 1

@@ -10,11 +10,29 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <errno.h>
 #include <linux/ps2/pad.h>   /* PS2PAD_IOCSETACTALIGN */
 
 #include "mypad.h"
+#include "lib/resuid.h"
 
 int myPad::aOpenCount[2][8];
+
+/* Opens path as root: bn runs with the effective uid 500 (jobinit2.cpp), which
+   may not read /opt0/bn/sysconf; root is taken for the open alone. */
+static int open_as_root(const char *path, int flags)
+{
+	uid_t r, e, s;
+	int fd, err;
+
+	if (getresuid(&r, &e, &s) != 0 || setresuid(r, 0, s) != 0)
+		return open(path, flags, 0644);
+	fd = open(path, flags, 0644);
+	err = errno;
+	setresuid(r, e, s);
+	errno = err;
+	return fd;
+}
 
 /* Where the cross/circle swap is set: a first character '0' turns it off. */
 #define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
@@ -26,7 +44,7 @@ static int s_swapCrossCircle = -1;
 static int swap_cross_circle()
 {
 	if (s_swapCrossCircle < 0) {
-		int fd = open(PAD_SWAP_FILE, O_RDONLY);
+		int fd = open_as_root(PAD_SWAP_FILE, O_RDONLY);
 		char c = '1';
 
 		if (fd >= 0) {
@@ -48,29 +66,41 @@ static int swap_cross_circle()
 
 static int s_padDebug = -1;
 static int s_padDebugLines;
+static FILE *s_padDebugLog;
 
 static void pad_debug(const char *fmt, int a, int b, int c, int d, int e,
 		      int f, int g, int h)
 {
-	FILE *fp;
-
 	if (s_padDebug < 0) {
-		int fd = open(PAD_DEBUG_FILE, O_RDONLY);
+		int fd = open_as_root(PAD_DEBUG_FILE, O_RDONLY);
 
-		s_padDebug = fd >= 0;
-		if (fd >= 0)
+		s_padDebug = 0;
+		if (fd >= 0) {
 			close(fd);
+			/* A new log for every start of bn. */
+			fd = open_as_root(PAD_DEBUG_LOG,
+					  O_WRONLY | O_CREAT | O_TRUNC);
+			if (fd >= 0) {
+				fcntl(fd, F_SETFD, FD_CLOEXEC);
+				s_padDebugLog = fdopen(fd, "w");
+				if (s_padDebugLog == NULL)
+					close(fd);
+			}
+			s_padDebug = s_padDebugLog != NULL;
+			if (s_padDebug) {
+				fprintf(s_padDebugLog, "bn pad debug, built "
+					__DATE__ " " __TIME__ "\n");
+				fflush(s_padDebugLog);
+			}
+		}
 	}
 	if (!s_padDebug || s_padDebugLines >= PAD_DEBUG_MAX)
 		return;
-	fp = fopen(PAD_DEBUG_LOG, "a");
-	if (fp == NULL)
-		return;
 	if (++s_padDebugLines == PAD_DEBUG_MAX)
-		fprintf(fp, "log full, stopping\n");
+		fprintf(s_padDebugLog, "log full, stopping\n");
 	else
-		fprintf(fp, fmt, a, b, c, d, e, f, g, h);
-	fclose(fp);
+		fprintf(s_padDebugLog, fmt, a, b, c, d, e, f, g, h);
+	fflush(s_padDebugLog);
 }
 
 /* The driver struct ps2pad_act (len + 32 bytes of data); the driver uses
@@ -374,7 +404,7 @@ void myPad::GetData(unsigned short force)
 		break;
 	}
 	if (m_state != oldState || m_readMode != oldReadMode
-	    || m_prevMode != oldMode)
+	    || m_prevMode != oldMode || s_padDebug < 0)
 		pad_debug("port %d slot %d: state %d -> %d, port stat %d, id %d, "
 			  "mode byte 0x%02x, req stat %d\n", m_port, m_slot,
 			  oldState, m_state, m_readMode, m_padId, m_prevMode,

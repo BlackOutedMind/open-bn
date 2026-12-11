@@ -34,25 +34,30 @@ static int open_as_root(const char *path, int flags)
 	return fd;
 }
 
-/* Where the cross/circle swap is set: a first character '0' turns it off. */
+/* Where the cross/circle swap is set, by its first character: '0' off, '1'
+   on for every pad, anything else (or no file) on except for a pad that
+   claims a pressure mode but refuses it: the 8BitDo Retro Receiver for PS in
+   its default, white LED mode, which already sends cross and circle swapped.
+   A DualShock 1 (no pressure mode at all) is still swapped. */
 #define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
 
-/* 1 when cross confirms and circle goes back (the default), 0 for the
-   Japanese layout; read once, at the first packet. */
+/* 1 when cross confirms and circle goes back, 0 for the Japanese layout, 2
+   (the default) for 1 with the 8BitDo exception above; read once, at the
+   first packet. */
 static int s_swapCrossCircle = -1;
 
 static int swap_cross_circle()
 {
 	if (s_swapCrossCircle < 0) {
 		int fd = open_as_root(PAD_SWAP_FILE, O_RDONLY);
-		char c = '1';
+		char c = '2';
 
 		if (fd >= 0) {
 			if (read(fd, &c, 1) != 1)
-				c = '1';
+				c = '2';
 			close(fd);
 		}
-		s_swapCrossCircle = c != '0';
+		s_swapCrossCircle = c == '0' ? 0 : c == '1' ? 1 : 2;
 	}
 	return s_swapCrossCircle;
 }
@@ -514,7 +519,7 @@ void myPad::pad_button_read(unsigned short force)
 		m_bufMode = m_prevMode;
 	}
 	raw = m_bufBtn;
-	if (swap_cross_circle()) {
+	if (swap_cross_circle() == 1 || (swap_cross_circle() == 2 && s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES)) {
 		/* bn acts on circle as Enter and cross as Back: swapping the two in
 		   every packet makes the pad follow the cross-confirms layout in every
 		   page, the text input and the pressures alike. */

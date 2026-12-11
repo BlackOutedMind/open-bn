@@ -92,7 +92,7 @@ toolchain with `make sony-gcc sony-binutils` (`make small` after one that change
 | `docker/` | Dockerfiles and patches that rebuild the Sony toolchain and the Small compiler |
 | `tests/` | tests of `bn`'s code that run on the console (`make test`, see [`docs/testing.md`](docs/testing.md)) |
 | `tools/` | the build (`tools/build.py`), the object comparison (`tools/compare.py`), the tests (`tools/test.py`), the formatter and the setup scripts |
-| `docs/` | how the build works and how to try a build on the console, the tests, the scripts, DNAS, code conventions |
+| `docs/` | how the build works and how to try a build on the console, the tests, the scripts, DNAS, code conventions, SSH on the console |
 | `orig/`, `assets/`, `build/` | your executable, extracted data, build output (all gitignored) |
 
 ## Changing the code

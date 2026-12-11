@@ -74,6 +74,9 @@ the units) do not show up.
 
 ## Trying a build on the console
 
+To install a PSBBN update package (Definitive Patch, language pack) instead, see
+[updating.md](updating.md).
+
 `make deploy PS2=<address>` does all of the below for you: it builds, installs `bn`, every module
 and the scripts over telnet (`tools/deploy_ps2.py`, after `make venv` once), keeping the installed
 files the first time, and restarts the console. `P="bn top"` installs only those parts (`bn`,

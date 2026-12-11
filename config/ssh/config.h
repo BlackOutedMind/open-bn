@@ -6,10 +6,10 @@
 #define BUNDLED_LIBTOM 1
 #define DROPBEAR_FUZZ 0
 
-/* no PAM, zlib, syslog, login records: the root file system is read-only */
+/* no PAM, zlib, login records: the root file system is read-only. syslog stays: without it dropbear
+   has no -E (messages to stderr), which tools/ssh/sshd.sh uses to log to /tmp/dropbear.log */
 #define DISABLE_PAM 1
 #define DISABLE_ZLIB 1
-#define DISABLE_SYSLOG 1
 #define DISABLE_LASTLOG 1
 #define DISABLE_UTMP 1
 #define DISABLE_UTMPX 1

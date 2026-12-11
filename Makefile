@@ -7,12 +7,13 @@
 #   make test PS2=<ip>     build the tests and run them on the PS2 at <ip> (docs/testing.md)
 #   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> and restart it; P="bn top ..."
 #                          installs only those parts (docs/building.md)
+#   make kmod              build the kernel module kernel/usbpad into build/kmod/usbpad.o (USB pads)
 #   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced, and restart it
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
 DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
 
-.PHONY: build compare test deploy rollback need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
+.PHONY: build compare test kmod deploy rollback need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
 ## Build
 
@@ -39,6 +40,12 @@ test: build
 	@.venv/bin/python -c 'import telnetlib3' 2>/dev/null || { echo "error: no telnetlib3 in .venv: run make venv" >&2; exit 2; }
 	@$(DOCKER) python3 tools/test.py
 	@.venv/bin/python tools/test_ps2.py $(PS2)
+
+# The kernel module of the USB pads (tools/build_kmod.py): the PS2 kernel headers are fetched on the
+# host, the module is compiled in the container with the Sony gcc.
+kmod:
+	@python3 tools/build_kmod.py --fetch
+	@$(DOCKER) python3 tools/build_kmod.py
 
 # Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
 # time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, a module).

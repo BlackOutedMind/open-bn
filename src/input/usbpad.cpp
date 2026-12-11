@@ -1,0 +1,569 @@
+/*
+ * USB game pads (DualShock 3, DualShock 4, DualSense and their clones, Xbox
+ * 360 pads) read from user space through usbdevfs. The HID driver of the
+ * kernel cuts every report to 32 bytes and drops it, so the pads are claimed
+ * here instead. The usbpad kernel module, when loaded, holds the pads in
+ * place of HID and lets them go when asked through USBDEVFS_IOCTL.
+ */
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+
+#include "usbpad.h"
+
+/* usbdevfs of the 2.4 kernel (linux/usbdevice_fs.h). */
+struct UsbCtrl {
+	unsigned char requesttype;
+	unsigned char request;
+	unsigned short value;
+	unsigned short index;
+	unsigned short length;
+	unsigned int timeout; /* ms */
+	void *data;
+};
+
+struct UsbIoctl {
+	int ifno;
+	int ioctl_code;
+	void *data;
+};
+
+struct UsbUrb {
+	unsigned char type;
+	unsigned char endpoint;
+	int status;
+	unsigned int flags;
+	void *buffer;
+	int buffer_length;
+	int actual_length;
+	int start_frame;
+	int number_of_packets;
+	int error_count;
+	unsigned int signr;
+	void *usercontext;
+};
+
+#define USBDEVFS_CONTROL _IOWR('U', 0, struct UsbCtrl)
+#define USBDEVFS_CLEAR_HALT _IOR('U', 21, unsigned int)
+#define USBDEVFS_SUBMITURB _IOR('U', 10, struct UsbUrb)
+#define USBDEVFS_DISCARDURB _IO('U', 11)
+#define USBDEVFS_REAPURBNDELAY _IOW('U', 13, void *)
+#define USBDEVFS_CLAIMINTERFACE _IOR('U', 15, unsigned int)
+#define USBDEVFS_RELEASEINTERFACE _IOR('U', 16, unsigned int)
+#define USBDEVFS_IOCTL _IOWR('U', 18, struct UsbIoctl)
+/* Bulk transfers on the interrupt endpoints: usbdevfs gives an interrupt URB
+   no interval, and the pads answer the IN tokens of either kind. */
+#define URB_TYPE_BULK 3
+
+#define USB_ROOT "/proc/bus/usb"
+#define USBPAD_RELEASE _IO('U', 0x70) /* to the usbpad module: let the interface go */
+
+/* PS2 pad buttons, active high. */
+#define B_SELECT 0x0001
+#define B_L3 0x0002
+#define B_R3 0x0004
+#define B_START 0x0008
+#define B_UP 0x0010
+#define B_RIGHT 0x0020
+#define B_DOWN 0x0040
+#define B_LEFT 0x0080
+#define B_L2 0x0100
+#define B_R2 0x0200
+#define B_L1 0x0400
+#define B_R1 0x0800
+#define B_TRIANGLE 0x1000
+#define B_CIRCLE 0x2000
+#define B_CROSS 0x4000
+#define B_SQUARE 0x8000
+
+enum {
+	PAD_DS3 = 1,
+	PAD_DS4,
+	PAD_DS5,
+	PAD_X360
+};
+
+struct PadId {
+	unsigned short vendor;
+	unsigned short product;
+	int type;
+};
+
+static const PadId s_ids[] = {
+	{ 0x054c, 0x0268, PAD_DS3 }, /* DualShock 3 */
+	{ 0x054c, 0x05c4, PAD_DS4 }, /* DualShock 4 */
+	{ 0x054c, 0x09cc, PAD_DS4 }, /* DualShock 4, second model */
+	{ 0x054c, 0x0ba0, PAD_DS4 }, /* DualShock 4 wireless adaptor */
+	{ 0x146b, 0x0d05, PAD_DS4 }, /* Bigben PS4 Compact Controller */
+	{ 0x0f0d, 0x00ee, PAD_DS4 }, /* Hori PS4 Mini */
+	{ 0x054c, 0x0ce6, PAD_DS5 }, /* DualSense */
+	{ 0x054c, 0x0df2, PAD_DS5 }, /* DualSense Edge */
+};
+
+#define MAX_PADS 4
+#define REPORT_MAX 64
+#define SCAN_FRAMES 120 /* about two seconds between looks for new pads */
+#define MAX_ERRORS 30   /* failed reports in a row before a pad is dropped */
+
+struct UsbPad {
+	int fd; /* -1: free slot */
+	int bus, dev;
+	int type;
+	int ifnum;
+	int epIn, epOut; /* epOut 0: none */
+	int port;        /* PS2 port it is merged into */
+	int errors;
+	int pending;     /* the IN URB is submitted */
+	UsbUrb urb;
+	unsigned char report[REPORT_MAX];
+	UsbUrb outUrb;
+	unsigned char out[8];
+	unsigned short buttons; /* active high */
+	unsigned char stick[4]; /* LX, LY, RX, RY, 128 = centre */
+	unsigned char l2, r2;   /* analogue triggers, 0..255 */
+};
+
+static UsbPad s_pads[MAX_PADS];
+static int s_ready;
+static int s_frames;
+
+static void pad_close(UsbPad *p)
+{
+	if (p->fd < 0)
+		return;
+	if (p->pending)
+		ioctl(p->fd, USBDEVFS_DISCARDURB, &p->urb);
+	ioctl(p->fd, USBDEVFS_RELEASEINTERFACE, &p->ifnum);
+	close(p->fd);
+	p->fd = -1;
+	p->pending = 0;
+}
+
+static int submit_in(UsbPad *p)
+{
+	memset(&p->urb, 0, sizeof p->urb);
+	p->urb.type = URB_TYPE_BULK;
+	p->urb.endpoint = p->epIn;
+	p->urb.buffer = p->report;
+	p->urb.buffer_length = REPORT_MAX;
+	p->urb.signr = 0;
+	p->urb.usercontext = p;
+	p->pending = ioctl(p->fd, USBDEVFS_SUBMITURB, &p->urb) == 0;
+	return p->pending;
+}
+
+static int ctrl(int fd, int type, int req, int value, int index, void *data, int len)
+{
+	UsbCtrl c;
+
+	c.requesttype = type;
+	c.request = req;
+	c.value = value;
+	c.index = index;
+	c.length = len;
+	c.timeout = 500;
+	c.data = data;
+	return ioctl(fd, USBDEVFS_CONTROL, &c);
+}
+
+/* What starts a pad sending reports: the DualShock 3 waits for a request of
+   its feature report 0xF2 (or a set of 0xF4); an Xbox 360 pad is told which
+   player LED to light, which some clones need first. */
+static void pad_start(UsbPad *p)
+{
+	if (p->type == PAD_DS3) {
+		unsigned char buf[17];
+		unsigned char on[4] = { 0x42, 0x0c, 0x00, 0x00 };
+
+		ctrl(p->fd, 0xa1, 0x01, 0x03f2, p->ifnum, buf, sizeof buf);
+		ctrl(p->fd, 0x21, 0x09, 0x03f4, p->ifnum, on, sizeof on);
+	} else if (p->type == PAD_X360 && p->epOut != 0) {
+		p->out[0] = 0x01;
+		p->out[1] = 0x03;
+		p->out[2] = 0x06 + p->port; /* player 1..4 LED on */
+		memset(&p->outUrb, 0, sizeof p->outUrb);
+		p->outUrb.type = URB_TYPE_BULK;
+		p->outUrb.endpoint = p->epOut;
+		p->outUrb.buffer = p->out;
+		p->outUrb.buffer_length = 3;
+		p->outUrb.usercontext = 0;
+		ioctl(p->fd, USBDEVFS_SUBMITURB, &p->outUrb);
+	}
+}
+
+/* Reads the descriptors of /proc/bus/usb/<bus>/<dev> into p: the type of pad,
+   its interface and endpoints. Returns 0 for a device that is not a known pad. */
+static int identify(UsbPad *p, const unsigned char *d, int len)
+{
+	unsigned short vendor, product;
+	int i, pos, curIf = -1, curAlt = 0, want = -1;
+
+	if (len < 18 || d[1] != 1)
+		return 0;
+	vendor = d[8] | (d[9] << 8);
+	product = d[10] | (d[11] << 8);
+	p->type = 0;
+	for (i = 0; i < (int)(sizeof s_ids / sizeof s_ids[0]); i++)
+		if (s_ids[i].vendor == vendor && s_ids[i].product == product)
+			p->type = s_ids[i].type;
+	p->epIn = p->epOut = 0;
+	for (pos = 18; pos + 2 <= len && d[pos] >= 2; pos += d[pos]) {
+		const unsigned char *x = d + pos;
+
+		if (pos + x[0] > len)
+			break;
+		if (x[1] == 4 && x[0] >= 9) { /* interface */
+			curIf = x[2];
+			curAlt = x[3];
+			if (want < 0 && curAlt == 0) {
+				if (p->type == 0 && x[5] == 0xff && x[6] == 0x5d && x[7] == 0x01)
+					p->type = PAD_X360;
+				if (p->type == PAD_X360 ? (x[5] == 0xff && x[6] == 0x5d && x[7] == 0x01)
+				                        : (p->type != 0 && x[5] == 3))
+					want = curIf;
+			}
+		} else if (x[1] == 5 && x[0] >= 7 && curIf == want && curAlt == 0 && (x[3] & 3) == 3) {
+			if (x[2] & 0x80) {
+				if (p->epIn == 0)
+					p->epIn = x[2];
+			} else if (p->epOut == 0) {
+				p->epOut = x[2];
+			}
+		}
+	}
+	if (p->type == 0 || want < 0 || p->epIn == 0)
+		return 0;
+	p->ifnum = want;
+	return 1;
+}
+
+static int port_free(int port)
+{
+	int i;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (s_pads[i].fd >= 0 && s_pads[i].port == port)
+			return 0;
+	return 1;
+}
+
+/* Claims the pad's interface; when the usbpad module holds it, asks the module
+   to let it go first. Fails while HID holds it (the module is not loaded). */
+static int claim(UsbPad *p)
+{
+	unsigned int ifnum = p->ifnum;
+	UsbIoctl req;
+
+	if (ioctl(p->fd, USBDEVFS_CLAIMINTERFACE, &ifnum) == 0)
+		return 1;
+	if (errno != EBUSY)
+		return 0;
+	req.ifno = p->ifnum;
+	req.ioctl_code = USBPAD_RELEASE;
+	req.data = 0;
+	if (ioctl(p->fd, USBDEVFS_IOCTL, &req) < 0)
+		return 0;
+	return ioctl(p->fd, USBDEVFS_CLAIMINTERFACE, &ifnum) == 0;
+}
+
+static void open_pad(int bus, int dev)
+{
+	char path[64];
+	unsigned char desc[512];
+	UsbPad *p = 0;
+	int i, len;
+
+	for (i = 0; i < MAX_PADS; i++) {
+		if (s_pads[i].fd >= 0 && s_pads[i].bus == bus && s_pads[i].dev == dev)
+			return;
+		if (s_pads[i].fd < 0 && p == 0)
+			p = &s_pads[i];
+	}
+	if (p == 0)
+		return;
+	sprintf(path, USB_ROOT "/%03d/%03d", bus, dev);
+	p->fd = open(path, O_RDWR);
+	if (p->fd < 0)
+		return;
+	fcntl(p->fd, F_SETFD, FD_CLOEXEC);
+	len = read(p->fd, desc, sizeof desc);
+	p->bus = bus;
+	p->dev = dev;
+	p->pending = 0;
+	if (!identify(p, desc, len) || !claim(p)) {
+		close(p->fd);
+		p->fd = -1;
+		return;
+	}
+	for (p->port = 0; p->port < MAX_PADS - 1 && !port_free(p->port); p->port++)
+		;
+	p->errors = 0;
+	p->buttons = 0;
+	p->stick[0] = p->stick[1] = p->stick[2] = p->stick[3] = 128;
+	p->l2 = p->r2 = 0;
+	pad_start(p);
+	if (!submit_in(p))
+		pad_close(p);
+}
+
+/* Looks for new pads in every /proc/bus/usb/<bus>/<dev>. */
+static void scan()
+{
+	DIR *root = opendir(USB_ROOT);
+	struct dirent *b;
+
+	if (root == 0)
+		return;
+	while ((b = readdir(root)) != 0) {
+		char path[64];
+		DIR *busDir;
+		struct dirent *e;
+		int bus = 0;
+
+		if (sscanf(b->d_name, "%d", &bus) != 1)
+			continue;
+		sprintf(path, USB_ROOT "/%s", b->d_name);
+		busDir = opendir(path);
+		if (busDir == 0)
+			continue;
+		while ((e = readdir(busDir)) != 0) {
+			int dev;
+
+			if (sscanf(e->d_name, "%d", &dev) == 1 && dev > 1) /* 1: the root hub */
+				open_pad(bus, dev);
+		}
+		closedir(busDir);
+	}
+	closedir(root);
+}
+
+static void dpad(UsbPad *p, int hat)
+{
+	static const unsigned short dirs[8] = { B_UP, B_UP | B_RIGHT, B_RIGHT, B_DOWN | B_RIGHT, B_DOWN,
+		B_DOWN | B_LEFT, B_LEFT, B_UP | B_LEFT };
+
+	if (hat < 8)
+		p->buttons |= dirs[hat];
+}
+
+/* The face buttons and shoulder byte shared by the DualShock 4 and the
+   DualSense: f = hat (low nibble) and square/cross/circle/triangle, s =
+   L1 R1 L2 R2 share options L3 R3. */
+static void sony_buttons(UsbPad *p, int f, int s)
+{
+	p->buttons = 0;
+	dpad(p, f & 0xf);
+	if (f & 0x10)
+		p->buttons |= B_SQUARE;
+	if (f & 0x20)
+		p->buttons |= B_CROSS;
+	if (f & 0x40)
+		p->buttons |= B_CIRCLE;
+	if (f & 0x80)
+		p->buttons |= B_TRIANGLE;
+	if (s & 0x01)
+		p->buttons |= B_L1;
+	if (s & 0x02)
+		p->buttons |= B_R1;
+	if (s & 0x04)
+		p->buttons |= B_L2;
+	if (s & 0x08)
+		p->buttons |= B_R2;
+	if (s & 0x10)
+		p->buttons |= B_SELECT;
+	if (s & 0x20)
+		p->buttons |= B_START;
+	if (s & 0x40)
+		p->buttons |= B_L3;
+	if (s & 0x80)
+		p->buttons |= B_R3;
+}
+
+static unsigned char axis16(const unsigned char *v, int invert)
+{
+	int a = (short)(v[0] | (v[1] << 8)) >> 8; /* -128..127 */
+
+	if (invert)
+		a = -1 - a;
+	return (unsigned char)(a + 128);
+}
+
+static void parse(UsbPad *p, const unsigned char *r, int len)
+{
+	switch (p->type) {
+	case PAD_DS3:
+		/* report 1: the button bytes are those of a PS2 pad, active high */
+		if (len < 10 || r[0] != 0x01)
+			return;
+		p->buttons = r[2] | (r[3] << 8);
+		p->stick[0] = r[6];
+		p->stick[1] = r[7];
+		p->stick[2] = r[8];
+		p->stick[3] = r[9];
+		p->l2 = len > 18 ? r[18] : (p->buttons & B_L2 ? 255 : 0);
+		p->r2 = len > 19 ? r[19] : (p->buttons & B_R2 ? 255 : 0);
+		break;
+	case PAD_DS4:
+		if (len < 10 || r[0] != 0x01)
+			return;
+		sony_buttons(p, r[5], r[6]);
+		p->stick[0] = r[1];
+		p->stick[1] = r[2];
+		p->stick[2] = r[3];
+		p->stick[3] = r[4];
+		p->l2 = r[8];
+		p->r2 = r[9];
+		break;
+	case PAD_DS5:
+		if (len < 10 || r[0] != 0x01)
+			return;
+		sony_buttons(p, r[8], r[9]);
+		p->stick[0] = r[1];
+		p->stick[1] = r[2];
+		p->stick[2] = r[3];
+		p->stick[3] = r[4];
+		p->l2 = r[5];
+		p->r2 = r[6];
+		break;
+	case PAD_X360:
+		/* type 0, length 0x14: the input report (others: LED, rumble) */
+		if (len < 14 || r[0] != 0x00 || r[1] != 0x14)
+			return;
+		p->buttons = 0;
+		if (r[2] & 0x01)
+			p->buttons |= B_UP;
+		if (r[2] & 0x02)
+			p->buttons |= B_DOWN;
+		if (r[2] & 0x04)
+			p->buttons |= B_LEFT;
+		if (r[2] & 0x08)
+			p->buttons |= B_RIGHT;
+		if (r[2] & 0x10)
+			p->buttons |= B_START;
+		if (r[2] & 0x20)
+			p->buttons |= B_SELECT;
+		if (r[2] & 0x40)
+			p->buttons |= B_L3;
+		if (r[2] & 0x80)
+			p->buttons |= B_R3;
+		if (r[3] & 0x01)
+			p->buttons |= B_L1;
+		if (r[3] & 0x02)
+			p->buttons |= B_R1;
+		if (r[3] & 0x10)
+			p->buttons |= B_CROSS; /* A */
+		if (r[3] & 0x20)
+			p->buttons |= B_CIRCLE; /* B */
+		if (r[3] & 0x40)
+			p->buttons |= B_SQUARE; /* X */
+		if (r[3] & 0x80)
+			p->buttons |= B_TRIANGLE; /* Y */
+		p->l2 = r[4];
+		p->r2 = r[5];
+		if (p->l2 > 0x40)
+			p->buttons |= B_L2;
+		if (p->r2 > 0x40)
+			p->buttons |= B_R2;
+		p->stick[0] = axis16(r + 6, 0);
+		p->stick[1] = axis16(r + 8, 1); /* up is positive */
+		p->stick[2] = axis16(r + 10, 0);
+		p->stick[3] = axis16(r + 12, 1);
+		break;
+	}
+}
+
+static void reap(UsbPad *p)
+{
+	void *done;
+
+	while (p->fd >= 0) {
+		if (ioctl(p->fd, USBDEVFS_REAPURBNDELAY, &done) < 0) {
+			if (errno != EAGAIN)
+				pad_close(p); /* unplugged */
+			return;
+		}
+		if (done != &p->urb)
+			continue; /* the LED request */
+		p->pending = 0;
+		if (p->urb.status == 0 && p->urb.actual_length > 0) {
+			parse(p, p->report, p->urb.actual_length);
+			p->errors = 0;
+		} else {
+			unsigned int ep = p->epIn;
+
+			if (p->urb.status == -EPIPE)
+				ioctl(p->fd, USBDEVFS_CLEAR_HALT, &ep);
+			if (++p->errors > MAX_ERRORS) {
+				pad_close(p);
+				return;
+			}
+		}
+		if (!submit_in(p)) {
+			pad_close(p);
+			return;
+		}
+	}
+}
+
+void UsbPad_Poll()
+{
+	int i;
+
+	if (!s_ready) {
+		for (i = 0; i < MAX_PADS; i++)
+			s_pads[i].fd = -1;
+		s_ready = 1;
+		s_frames = SCAN_FRAMES;
+	}
+	if (++s_frames >= SCAN_FRAMES) {
+		s_frames = 0;
+		scan();
+	}
+	for (i = 0; i < MAX_PADS; i++)
+		if (s_pads[i].fd >= 0)
+			reap(&s_pads[i]);
+}
+
+/* A stick far enough from the centre to count: smaller moves are noise. */
+static int deflected(unsigned char x, unsigned char y)
+{
+	return x < 128 - 24 || x > 128 + 24 || y < 128 - 24 || y > 128 + 24;
+}
+
+int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog)
+{
+	/* pressure bytes (analog[4..15]): right, left, up, down, triangle, circle,
+	   cross, square, L1, R1, L2, R2 */
+	static const unsigned short press[12] = { B_RIGHT, B_LEFT, B_UP, B_DOWN, B_TRIANGLE, B_CIRCLE, B_CROSS,
+		B_SQUARE, B_L1, B_R1, B_L2, B_R2 };
+	UsbPad *p = 0;
+	int i;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (s_pads[i].fd >= 0 && s_pads[i].port == port)
+			p = &s_pads[i];
+	if (p == 0)
+		return 0;
+	*buttons &= ~p->buttons;
+	if (deflected(p->stick[2], p->stick[3])) {
+		analog[0] = p->stick[2];
+		analog[1] = p->stick[3];
+	}
+	if (deflected(p->stick[0], p->stick[1])) {
+		analog[2] = p->stick[0];
+		analog[3] = p->stick[1];
+	}
+	for (i = 0; i < 12; i++)
+		if (p->buttons & press[i])
+			analog[4 + i] = 0xff;
+	if (p->l2 > analog[14])
+		analog[14] = p->l2;
+	if (p->r2 > analog[15])
+		analog[15] = p->r2;
+	return 1;
+}

@@ -27,6 +27,7 @@
 #include "ui/msgbox.h"
 #include "bnexec.h"
 #include "input/mypad.h"
+#include "input/usbpad.h"
 #include "input/irrm.h"
 #include "app/bn.h"
 #include "app/systemoptions.h"
@@ -492,6 +493,7 @@ static void appFrameLoop()
 		if (pRM0 != 0)
 			code = pRM0->GetPadCode();
 		arg = code | myUsbKeyboard_LastPseudoPadData;
+		UsbPad_Poll();
 		if (pPad0 != 0)
 			pPad0->GetData(arg);
 		if (pPad1 != 0)

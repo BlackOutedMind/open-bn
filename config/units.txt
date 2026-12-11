@@ -45,6 +45,7 @@ src/lib/mymalloc.c
 src/lib/mymalloc2.c
 src/input/mypad.cpp | -fno-exceptions
 src/input/myusbmouse.cpp | -fno-exceptions
+src/input/usbpad.cpp | -fno-exceptions
 src/natives/natives_object.cpp | -Iref/small-fmt6 -fno-exceptions -DSN_TARGET_PS2 -DNDEBUG
 src/app/bnexec.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
 src/natives/iconextension.cpp | -Iref/small-fmt6 -fno-exceptions -DSN_TARGET_PS2 -DNDEBUG

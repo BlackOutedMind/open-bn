@@ -8,11 +8,15 @@
 #   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> and restart it; P="bn top ..."
 #                          installs only those parts (docs/building.md)
 #   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced, and restart it
+#   make update PS2=<ip> PKG="<file.tar.gz> ..."
+#                          install PSBBN update packages (Definitive Patch, language pack, channels)
+#                          on the PS2 at <ip> over the network, without taking the drive out
+#                          (docs/updating.md); make update-rollback / update-probe PS2=<ip>
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
 DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
 
-.PHONY: build compare test deploy rollback need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
+.PHONY: build compare test deploy rollback update update-rollback update-probe need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
 ## Build
 
@@ -49,6 +53,20 @@ deploy: build need-ps2
 # Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
 rollback: need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
+
+# Install PSBBN update packages on the PS2 at PS2=<address> over telnet (tools/update_ps2.py):
+# PKG="<package> ..." in the order to apply them; NOREBOOT=1, ARGS="--user-data --map 4=/opt0".
+update: need-ps2
+	@[ -n "$(PKG)" ] || { echo "error: PKG=<update package> missing (see docs/updating.md)" >&2; exit 2; }
+	@.venv/bin/python tools/update_ps2.py $(PS2) $(PKG) $(ARGS) $(if $(NOREBOOT),--no-reboot)
+
+# Put back what the last make update replaced, and restart the console.
+update-rollback: need-ps2
+	@.venv/bin/python tools/update_ps2.py $(PS2) --rollback $(ARGS) $(if $(NOREBOOT),--no-reboot)
+
+# Show which partition the console has mounted where, before a first update.
+update-probe: need-ps2
+	@.venv/bin/python tools/update_ps2.py $(PS2) --probe
 
 need-ps2:
 	@[ -n "$(PS2)" ] || { echo "error: PS2=<address of the console> missing (see docs/building.md)" >&2; exit 2; }

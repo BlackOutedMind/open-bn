@@ -74,6 +74,9 @@ the units) do not show up.
 
 ## Trying a build on the console
 
+To install a PSBBN update package (Definitive Patch, language pack) instead, see
+[updating.md](updating.md).
+
 `make ssh PS2=<address>` installs an SSH server on the console, started at every boot by a `bn` of
 this tree ([`docs/ssh.md`](ssh.md)).
 

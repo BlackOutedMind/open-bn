@@ -13,6 +13,7 @@
 #include <linux/ps2/pad.h>   /* PS2PAD_IOCSETACTALIGN */
 
 #include "mypad.h"
+#include "usbpad.h"
 
 int myPad::aOpenCount[2][8];
 
@@ -413,6 +414,8 @@ void myPad::pad_button_read(unsigned short force)
 		m_bufMode = m_prevMode;
 	}
 	raw = m_bufBtn;
+	if (m_slot == 0)
+		UsbPad_Merge(m_port, &raw, m_neutral);
 	if (swap_cross_circle()) {
 		/* bn acts on circle as Enter and cross as Back: swapping the two in
 		   every packet makes the pad follow the cross-confirms layout in every

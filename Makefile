@@ -7,14 +7,19 @@
 #   make test PS2=<ip>     build the tests and run them on the PS2 at <ip> (docs/testing.md)
 #   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> and restart it; P="bn top ..."
 #                          installs only those parts (docs/building.md)
+#   make kmod              build the kernel module kernel/usbpad into build/kmod/usbpad.o (USB pads)
 #   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced, and restart it
+#   make update PS2=<ip> PKG="<file.tar.gz> ..."
+#                          install PSBBN update packages (Definitive Patch, language pack, channels)
+#                          on the PS2 at <ip> over the network, without taking the drive out
+#                          (docs/updating.md); make update-rollback / update-probe PS2=<ip>
 #   make ssh PS2=<ip>      build the SSH server (dropbear) and install and start it on the PS2 at <ip>
 #                          (docs/ssh.md); make ssh-build only builds it, into build/ssh/
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
 DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
 
-.PHONY: build compare test deploy rollback ssh ssh-build need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
+.PHONY: build compare test kmod deploy rollback update update-rollback update-probe ssh ssh-build need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
 ## Build
 
@@ -42,6 +47,12 @@ test: build
 	@$(DOCKER) python3 tools/test.py
 	@.venv/bin/python tools/test_ps2.py $(PS2)
 
+# The kernel module of the USB pads (tools/build_kmod.py): the PS2 kernel headers are fetched on the
+# host, the module is compiled in the container with the Sony gcc.
+kmod:
+	@python3 tools/build_kmod.py --fetch
+	@$(DOCKER) python3 tools/build_kmod.py
+
 # Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
 # time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, a module).
 # NOREBOOT=1 leaves the console running: the new files run from its next start.
@@ -51,6 +62,20 @@ deploy: build need-ps2
 # Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
 rollback: need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
+
+# Install PSBBN update packages on the PS2 at PS2=<address> over telnet (tools/update_ps2.py):
+# PKG="<package> ..." in the order to apply them; NOREBOOT=1, ARGS="--user-data --map 4=/opt0".
+update: need-ps2
+	@[ -n "$(PKG)" ] || { echo "error: PKG=<update package> missing (see docs/updating.md)" >&2; exit 2; }
+	@.venv/bin/python tools/update_ps2.py $(PS2) $(PKG) $(ARGS) $(if $(NOREBOOT),--no-reboot)
+
+# Put back what the last make update replaced, and restart the console.
+update-rollback: need-ps2
+	@.venv/bin/python tools/update_ps2.py $(PS2) --rollback $(ARGS) $(if $(NOREBOOT),--no-reboot)
+
+# Show which partition the console has mounted where, before a first update.
+update-probe: need-ps2
+	@.venv/bin/python tools/update_ps2.py $(PS2) --probe
 
 # The SSH server of the console: dropbear, built with the toolchain of bn (tools/build_ssh.py) into
 # build/ssh/dropbearmulti, installed in /opt0/ssh/ and started (tools/deploy_ps2.py, no restart);

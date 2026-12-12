@@ -29,25 +29,32 @@ A disc the server does not know keeps the default names, as before.
 
 ```
 http://gnudb.gnudb.org/~cddb/cddb.cgi
-yourname example.com open-bn 1.0
+you@example.com
 ```
 
 1. The URL of the CDDB server (`http://host[:port]/path`, no HTTPS). `0` turns the lookup off.
    Default: gnudb.org, above.
-2. The `hello` of the CDDB protocol: user, host, client, version. gnudb.org asks for a real email
-   address in the first two fields (`yourname` and `example.com` for `yourname@example.com`) so it can
-   block a client that misuses the service; without this line `bn` sends `psbbn ps2 open-bn 1.0`, which
-   the server may refuse.
+2. Your email address. gnudb.org refuses a client without a valid email address in the `hello` of the
+   CDDB protocol (it answers every query with a fake match of category `data` whose title is
+   "500 Unknown application / developer email ..."), and asks new programs to register by writing to
+   info@gnudb.org with the program name (`PSBBN-open-bn-MusicChannel`) and the email address
+   ([gnudb.org/howtognudb.php](https://gnudb.org/howtognudb.php)). `bn` sends
+   `you example.com PSBBN-open-bn-MusicChannel 1.0`. A line with spaces is sent as the whole `hello`
+   (user, host, client, version) instead.
 
 To set it from a shell on the console (`make ssh`, or telnet):
 
 ```sh
-printf 'http://gnudb.gnudb.org/~cddb/cddb.cgi\nyourname example.com open-bn 1.0\n' > /opt0/bn/sysconf/cddb
+printf 'http://gnudb.gnudb.org/~cddb/cddb.cgi\nyou@example.com\n' > /opt0/bn/sysconf/cddb
 ```
+
+When the server gives several matches, `bn` reads those with the disc ID of the disc first, then the
+others, and entries of category `data` last, and takes the first that has a title.
 
 ## Debugging
 
 Each lookup writes a few lines to `/tmp/cdinfo.log`: the disc ID, why it failed (no DNS, no
 connection, HTTP error, not in the database, query refused with the server's message), and the
 final state (`2` found, `-1` no audio disc, `-2` network, `-3` not found, `-4` turned off).
-Deleting `/opt0/bn/cddb/<disc id>` makes `bn` ask the server again.
+Deleting `/opt0/bn/cddb/<disc id>` makes `bn` ask the server again. A server refusal is logged as
+`server refused the hello`.

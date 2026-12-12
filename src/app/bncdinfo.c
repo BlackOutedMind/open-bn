@@ -29,12 +29,15 @@
 #define CDINFO_CONF_FILE "/opt0/bn/sysconf/cddb"
 #define CDINFO_CACHE_DIR "/opt0/bn/cddb"
 #define CDINFO_DEFAULT_URL "http://gnudb.gnudb.org/~cddb/cddb.cgi"
-#define CDINFO_DEFAULT_HELLO "psbbn ps2 open-bn 1.0"
+#define CDINFO_DEFAULT_HELLO "psbbn ps2 PSBBN-open-bn-MusicChannel 1.0"
+/* The client and version of the hello when the settings give only an email address. */
+#define CDINFO_CLIENT "PSBBN-open-bn-MusicChannel 1.0"
 #define CDINFO_LOG "/tmp/cdinfo.log"
 
 #define CDINFO_MAX_TRACKS 99
 #define CDINFO_TEXT 256
 #define CDINFO_REPLY_MAX 65536
+#define CDINFO_MAX_MATCHES 8
 
 typedef struct {
 	int first;
@@ -303,8 +306,13 @@ static int read_conf(char *url, int umax, char *hello, int hmax)
 	if (fgets(line, sizeof(line), f) != 0) {
 		n = strcspn(line, "\r\n");
 		line[n] = 0;
-		if (n > 0)
+		if (n > 0 && strchr(line, ' ') == 0 && strchr(line, '@') != 0) {
+			/* an email address: user@host becomes "user host <client> <version>" */
+			*strchr(line, '@') = ' ';
+			snprintf(hello, hmax, "%s %s", line, CDINFO_CLIENT);
+		} else if (n > 0) {
 			snprintf(hello, hmax, "%s", line);
+		}
 	}
 	fclose(f);
 	return 1;
@@ -422,8 +430,12 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	char path[256];
 	char query[1024];
 	char num[16];
-	char categ[32];
-	char discid[16];
+	char categ[CDINFO_MAX_MATCHES][32];
+	char discid[CDINFO_MAX_MATCHES][16];
+	int nmatch;
+	char *copy;
+	int pass;
+	int m;
 	int port;
 	int code;
 	int i;
@@ -464,16 +476,30 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	if (http_get(host, port, path, query, reply, CDINFO_REPLY_MAX) < 0)
 		return CDINFO_ERR_NETWORK;
 	code = atoi(reply);
+	nmatch = 0;
 	if (code == 200) {
 		/* 200 categ discid title */
-		if (sscanf(reply + 4, "%31s %15s", categ, discid) != 2)
+		if (sscanf(reply + 4, "%31s %15s", categ[0], discid[0]) == 2)
+			nmatch = 1;
+		if (nmatch && strcmp(categ[0], "data") == 0 && strstr(reply, " 500 ") != 0) {
+			reply[strcspn(reply, "\r\n")] = 0;
+			cdinfo_log("cdinfo: server refused the hello: %s", reply, 0);
 			return CDINFO_ERR_NETWORK;
+		}
 	} else if (code == 210 || code == 211) {
-		/* a list of "categ discid title" lines ended by "."; the first match is taken */
-		line = strchr(reply, '\n');
-		if (line == 0 || sscanf(line + 1, "%31s %15s", categ, discid) != 2 || categ[0] == '.') {
-			cdinfo_log("cdinfo: %s: empty list of matches", r->discid, code);
-			return CDINFO_ERR_NOTFOUND;
+		/* a list of "categ discid title" lines ended by "." */
+		for (line = strchr(reply, '\n'); line != 0 && nmatch < CDINFO_MAX_MATCHES; line = strchr(line, '\n')) {
+			line++;
+			if (*line == '.' || sscanf(line, "%31s %15s", categ[nmatch], discid[nmatch]) != 2)
+				break;
+			/* gnudb answers a client it does not accept with a match of category "data" whose title is the
+			   error ("500 Unknown application / developer email ...") */
+			if (strcmp(categ[nmatch], "data") == 0 && strstr(line, " 500 ") != 0) {
+				line[strcspn(line, "\r\n")] = 0;
+				cdinfo_log("cdinfo: server refused the hello: %s", line, 0);
+				return CDINFO_ERR_NETWORK;
+			}
+			nmatch++;
 		}
 	} else if (code == 202) {
 		cdinfo_log("cdinfo: %s not in the database", r->discid, 0);
@@ -483,40 +509,61 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 		cdinfo_log("cdinfo: query refused: %s", reply, code);
 		return CDINFO_ERR_NETWORK;
 	}
-
-	snprintf(query, sizeof(query), "cmd=cddb+read+%s+%s&hello=", categ, discid);
-	cdinfo_log("cdinfo: reading %s (query %d)", query + 14, code);
-	url_append(query, sizeof(query), hello);
-	strcat(query, "&proto=6");
-	len = http_get(host, port, path, query, reply, CDINFO_REPLY_MAX);
-	if (len < 0)
-		return CDINFO_ERR_NETWORK;
-	if (atoi(reply) != 210) {
-		reply[strcspn(reply, "\r\n")] = 0;
-		cdinfo_log("cdinfo: read refused: %s", reply, 0);
+	if (nmatch == 0) {
+		cdinfo_log("cdinfo: %s: empty list of matches", r->discid, code);
 		return CDINFO_ERR_NOTFOUND;
 	}
-	/* The entry is the lines after the status line, ended by a line ".". */
-	line = strchr(reply, '\n');
-	if (line == 0)
-		return CDINFO_ERR_NETWORK;
-	line++;
-	len = strlen(line);
-	{
-		char *end = strstr(line, "\n.\r\n");
 
-		if (end == 0)
-			end = strstr(line, "\n.\n");
-		if (end != 0)
-			len = end + 1 - line;
+	/* The matches are read in turn until one has a title: first those with the disc ID of the disc, then the
+	   others, the category "data" (entries of data discs) last. */
+	for (pass = 0; pass < 3; pass++) {
+		for (m = 0; m < nmatch; m++) {
+			int exact = strcmp(discid[m], r->discid) == 0;
+			int data = strcmp(categ[m], "data") == 0;
+
+			if ((pass == 0) != (exact && !data) || (pass == 2) != data)
+				continue;
+			snprintf(query, sizeof(query), "cmd=cddb+read+%s+%s&hello=", categ[m], discid[m]);
+			cdinfo_log("cdinfo: reading %s (query %d)", query + 14, code);
+			url_append(query, sizeof(query), hello);
+			strcat(query, "&proto=6");
+			len = http_get(host, port, path, query, reply, CDINFO_REPLY_MAX);
+			if (len < 0)
+				return CDINFO_ERR_NETWORK;
+			if (atoi(reply) != 210) {
+				reply[strcspn(reply, "\r\n")] = 0;
+				cdinfo_log("cdinfo: read refused: %s", reply, 0);
+				continue;
+			}
+			/* The entry is the lines after the status line, ended by a line ".". */
+			line = strchr(reply, '\n');
+			if (line == 0)
+				continue;
+			line++;
+			len = strlen(line);
+			{
+				char *end = strstr(line, "\n.\r\n");
+
+				if (end == 0)
+					end = strstr(line, "\n.\n");
+				if (end != 0)
+					len = end + 1 - line;
+			}
+			line[len] = 0;
+			/* parse_xmcd cuts the text into lines: the cache gets a copy */
+			copy = strdup(line);
+			if (parse_xmcd(line, r) != 0) {
+				cdinfo_log("cdinfo: %s: entry without DTITLE", discid[m], len);
+				free(copy);
+				continue;
+			}
+			if (copy != 0)
+				write_cache(r->discid, copy, len);
+			free(copy);
+			return CDINFO_FOUND;
+		}
 	}
-	line[len] = 0;
-	write_cache(r->discid, line, len);
-	if (parse_xmcd(line, r) != 0) {
-		cdinfo_log("cdinfo: %s: entry without DTITLE", r->discid, len);
-		return CDINFO_ERR_NOTFOUND;
-	}
-	return CDINFO_FOUND;
+	return CDINFO_ERR_NOTFOUND;
 }
 
 /* bn runs as an ordinary user, which cannot read /opt0/bn/sysconf or write /opt0/bn: the thread takes root for the

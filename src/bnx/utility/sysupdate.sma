@@ -234,6 +234,27 @@ show_message_dialog(focus, msg_id[], pad_help)
     Destroy(dialog);
 }
 
+/*
+ * Shows an error message as show_message_dialog does, but closes it by itself after
+ * ERROR_DIALOG_MS, so that a server that cannot be reached never leaves the console on it
+ * (open-bn: the pad may not close it, as when the confirm button is swapped).
+ */
+#define ERROR_DIALOG_MS 10000
+show_error_dialog(focus, msg_id[])
+{
+    new dialog = open_message_dialog(focus, msg_id, PADHELP_CROSS);
+    new frames = ERROR_DIALOG_MS * FrameRate() / 1000;
+    while (SCRIPT_FINISHED != ScriptState(dialog))
+    {
+        if (frames-- == 0)
+        {
+            SetPubVar(dialog, "canceled", 1);
+        }
+        sleep;
+    }
+    Destroy(dialog);
+}
+
 #include "misc.inc"
 
 #include "dom.inc"
@@ -403,7 +424,7 @@ get_version_info()
     }
     if (HTTP_OK != status)
     {
-        show_message_dialog(g_focus, "msgutil_sysupdate_error_notgetver", PADHELP_CROSS);
+        show_error_dialog(g_focus, "msgutil_sysupdate_error_notgetver");
         g_url = "";
         return;
     }
@@ -710,7 +731,7 @@ main()
     }
     if (sysUpdateGetUrl(g_user, g_password, g_url) < 0)
     {
-        show_message_dialog(g_focus, "msgutil_sysupdate_error_notnetsetting", PADHELP_CROSS);
+        show_error_dialog(g_focus, "msgutil_sysupdate_error_notnetsetting");
         g_result = "SysupNG002";
         goto done;
     }
@@ -725,7 +746,7 @@ main()
     sysUpdateExit();
     if (ret < 0)
     {
-        show_message_dialog(g_focus, "msgutil_sysupdate_cannot", PADHELP_CROSS);
+        show_error_dialog(g_focus, "msgutil_sysupdate_cannot");
         g_result = "SysupNG004";
         goto done;
     }

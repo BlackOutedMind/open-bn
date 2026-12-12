@@ -340,8 +340,10 @@ static void appStartup()
 	Font::Init();
 	thImageDecoder::Init();
 	bt2IpuInit();
-	if (!g_graph.Init(0x90000, 0x200000))
+	if (!g_graph.Init(0x90000, 0x200000)) {
+		SndExtension_Wait();
 		return;
+	}
 	g_graph.SetTextureManager(Texture::Manager());
 	SceneInit(g_graph);
 	SceneSetFrameBuffer(0, fbuf0);
@@ -365,9 +367,10 @@ static void appStartup()
 	Script::Init();
 	SceneWindow::Init();
 	LoadResource();
+	SndExtension_Wait();
 	appSysconfRead(1);
-	TextIM::Init();
-	TextIM::Shutdown();
+	/* Once: Sony's Init, Shutdown, Init only ran loadkeys again and reread
+	   the keymap it loaded, which Init now loads before the keyboard. */
 	TextIM::Init();
 	Error::Init();
 	s_bn = new BN(SysOption.getResWidth(), SysOption.getResHeight());

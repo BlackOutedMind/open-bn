@@ -56,12 +56,18 @@ For each `__linux.N` partition in the packages, on the console:
    so a broken download changes nothing;
 3. saves the files it is about to replace in `.psbbn-update/backup.tar.gz` at the root of the
    partition and lists the files it adds in `.psbbn-update/added.txt` (one level of undo);
-4. extracts it, keeping the X/O button textures, the screen size of the settings page and the
+4. extracts it, keeping the screen size of the settings page and the
    lines `make deploy` added to `/opt0/bn/autostart.sh` (the USB pad module, the SSH server), and forgets the `.orig` files of `make deploy` for the files it replaced, so that
    `make rollback` does not bring back an older `bn`;
 5. syncs the disk; restart the console from the PSBBN menu (a reboot from the shell hangs it).
 
 ## Limits
+
+- Since the Definitive Patch 5.1.0 the confirm button (X or O) is a System Setting of PSBBN, kept
+  as `[pad] enter` in `__sysconf/conf/system.ini`, a PFS partition that this tool cannot write. The
+  PC installer adds it (cross for every language but Japanese) when it is missing; after an update
+  through this tool, set it once in the System Settings instead (or write `1` in
+  `/opt0/bn/sysconf/padswap`, which this `bn` reads first).
 
 - Files for the PFS partitions (`__system`, `__sysconf`, `__contents`, `__common`), such as the
   kernel in `__system/p2lboot/vmlinux` or OSDMenu, cannot be written from PSBBN's Linux. They

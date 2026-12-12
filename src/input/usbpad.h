@@ -1,0 +1,19 @@
+/*
+ * USB game pads read through usbdevfs (/proc/bus/usb), turned into the
+ * buttons, sticks and pressures of a PS2 pad.
+ */
+
+#ifndef USBPAD_H
+#define USBPAD_H
+
+/* Finds new pads now and then, and reads the reports that came in. Called
+   once per frame, before the PS2 pads are read. */
+void UsbPad_Poll();
+
+/* Merges the USB pad given to `port` (the first pad found goes to port 0, the
+   second to port 1) into a PS2 pad packet: `buttons` is active low as the
+   driver gives it, `analog` the 16 bytes after them (RX, RY, LX, LY, then the
+   12 pressures). Returns 0 when no USB pad has that port. */
+int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog);
+
+#endif

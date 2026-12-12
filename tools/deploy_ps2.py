@@ -6,7 +6,7 @@ Usage: .venv/bin/python tools/deploy_ps2.py HOST [PART ...] [--no-reboot]
        .venv/bin/python tools/deploy_ps2.py HOST --rollback [--no-reboot]
        (on the host, from the repository root, after make build; `make venv` installs telnetlib3)
 
-PART is bn, script, ssh or the name of a module in build/modules/ (top, photo, ...); without any,
+PART is bn, script, ssh, usbpad (build/kmod/usbpad.o of make kmod) or the name of a module in build/modules/ (top, photo, ...); without any,
 every part that was built is installed, except ssh, installed only when named (`make ssh`). The steps are those of docs/building.md, run for you:
 
 1. build/ is served over HTTP on the address this machine uses to reach the console;
@@ -24,7 +24,10 @@ ssh (build/ssh/, tools/build_ssh.py) installs the SSH server in /opt0/ssh/: drop
 tools/ssh/sshd.sh, adds `sh /opt0/ssh/sshd.sh` to /opt0/bn/autostart.sh (which bn runs when it
 starts), stops a dropbear that runs and starts the new one (docs/ssh.md).
 
---rollback puts back the XMLs, then every <file>.orig, removes the files listed in
+usbpad installs the USB pad module as /opt0/bn/usbpad.o, adds a line that insmods it (once) to
+/opt0/bn/autostart.sh, and loads it now if it is not loaded.
+
+--rollback puts back the XMLs, takes the usbpad line out of autostart.sh, then every <file>.orig, removes the files listed in
 deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start), and
 restarts. The .orig files stay, so a later deploy still keeps the originals.
 Only the .orig files of an earlier deploy are taken as originals: never copy a build over them.
@@ -83,6 +86,17 @@ echo "running    dropbear, pid `cat $P`, port 22"
 for k in /opt0/ssh/dropbear_*_host_key; do /opt0/ssh/dropbearkey -y -f $k | grep -i fingerprint || true; done
 '''
 
+# The kernel module of the USB pads (make kmod): kept in /opt0/bn, loaded at every start of bn
+# through autostart.sh (bn runs it as root, before it drops to uid 500), and right away when it is
+# not loaded yet. bn's own USB scan claims the pads within two seconds of the module loading.
+USBPAD = r'''get kmod/usbpad.o $B/usbpad.o 644
+S=$B/autostart.sh
+L='grep -q "^usbpad " /proc/modules || insmod /opt0/bn/usbpad.o'
+grep -q usbpad.o $S 2>/dev/null || echo "$L" >> $S
+echo "deploy     $S loads usbpad.o at boot"
+grep -q "^usbpad " /proc/modules || insmod $B/usbpad.o || echo "warning: insmod usbpad.o failed (dmesg)"
+'''
+
 SCRIPTS = r'''cd $B/script
 X=../script-xml.orig.tar.gz
 [ -e $X ] || find . -name '*.xml' | tar czf $X -T -
@@ -106,6 +120,12 @@ for f in $B/bn $B/modules/*.so; do
   cp -p "$f.orig" "$f.new" && mv "$f.new" "$f"
   echo "rollback   $f"
 done
+S=$B/autostart.sh
+if [ -e $S ] && grep -q usbpad.o $S; then
+  grep -v usbpad.o $S > $S.new || true
+  mv $S.new $S
+  echo "rollback   $S no longer loads usbpad.o"
+fi
 if [ -e $A ]; then
   while read f; do rm -f "$f"; echo "removed    $f"; done < $A
   rm $A
@@ -122,6 +142,8 @@ def built_parts():
         parts += sorted(n[:-3] for n in os.listdir(mods) if n.endswith('.so'))
     if os.path.exists(f'{BUILD}/script.tar.gz'):
         parts.append('script')
+    if os.path.exists(f'{BUILD}/kmod/usbpad.o'):
+        parts.append('usbpad')
     return parts
 
 
@@ -141,6 +163,8 @@ def deploy_script(url, parts):
     for p in parts:
         if p == 'bn':
             lines.append('get bn.elf $B/bn 755')
+        elif p == 'usbpad':
+            lines.append(USBPAD)
         elif p not in ('script', 'ssh'):
             lines.append(f'get modules/{p}.so $B/modules/{p}.so 700')
     if 'ssh' in parts:

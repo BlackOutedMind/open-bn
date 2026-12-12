@@ -33,7 +33,7 @@ A disc the server does not know keeps the default names, as before.
 http://gnudb.gnudb.org/~cddb/cddb.cgi
 you@example.com
 http://musicbrainz.org/ws/2
-192.168.1.10:3128
+proxy.example.lan:3128
 ```
 
 1. The URL of the CDDB server (`http://host[:port]/path`, no HTTPS). `0` turns the lookup off.

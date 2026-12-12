@@ -7,8 +7,8 @@ toolchain of `bn` (Sony gcc 2.95.2, binutils 2.9EE) and linked against the conso
 
 ```sh
 make venv                        # once, as for make deploy
-make ssh PS2=192.168.1.51        # build, install in /opt0/ssh/, start
-ssh root@192.168.1.51            # the password is root's, the one of telnet
+make ssh PS2=<console address>        # build, install in /opt0/ssh/, start
+ssh root@<console address>            # the password is root's, the one of telnet
 ```
 
 The first start makes the host keys (ed25519 and ecdsa), which takes a few seconds on the EE;

@@ -1472,6 +1472,7 @@ init_page()
     new default_url[256];
     get_tag_attr("IMG", "default_icon", "src", default_url, 256);
     SendMessageStr(g_jacket, TAG("DCDE"), default_url);
+    show_album_cover();
     set_aval_int("MediaWatcherFlag", 0);
     if (autostart >= 0)
     {
@@ -3824,6 +3825,13 @@ poll_cdinfo()
     {
         avalSet("MusicAlbumName", g_album_name);
     }
+    {
+        new cover[64];
+        if (cdinfoGet(CDINFO_COVER, 0, cover, 64) > 0)
+        {
+            SendMessageStr(g_jacket, TAG("DCDE"), cover);
+        }
+    }
     new track = STATE_STOPPED == g_state || g_state == STATE_RIPPING ? g_select : g_track;
     if (track >= 0 && track < g_track_count)
     {
@@ -3832,6 +3840,23 @@ poll_cdinfo()
     else
     {
         set_box_header(2, g_album_name);
+    }
+}
+
+/* Shows the cover.jpg of the folder of the album of the hard disk in the jacket panel, when it has one (an album
+   ripped from a CD whose cover was found). */
+show_album_cover()
+{
+    if (g_album_mode != MUSIC_ALBUM_COLLECTION)
+    {
+        return;
+    }
+    new path[256];
+    new cover[64];
+    avalGetValue("ContentPath", 0, path, 256);
+    if (cdinfoAlbumCover(path, cover, 64) > 0)
+    {
+        SendMessageStr(g_jacket, TAG("DCDE"), cover);
     }
 }
 
@@ -3887,6 +3912,7 @@ name_ripped_album(previous[])
         return;
     }
     printf("cdinfo: naming ripped album %s\n", path);
+    cdinfoSaveCover(path);
     if (cdinfoGet(CDINFO_ALBUM, 0, name, 64) > 0)
     {
         escape_sql(escaped, name);

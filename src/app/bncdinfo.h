@@ -21,6 +21,7 @@
 #define CDINFO_GENRE 3
 #define CDINFO_TRACK 4 /* index: the audio track, counted from 0 (data tracks are skipped) */
 #define CDINFO_DISCID 5
+#define CDINFO_COVER 6 /* "file:/opt0/bn/cddb/<disc id>.jpg", when the front cover was found */
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +30,8 @@ extern "C" {
 int bnCdInfoStart(void);
 int bnCdInfoState(void);
 int bnCdInfoGet(int field, int index, char *value, int max);
+int bnCdInfoSaveCover(const char *dir);
+int bnCdInfoAlbumCover(const char *url, char *value, int max);
 
 #ifdef __cplusplus
 }

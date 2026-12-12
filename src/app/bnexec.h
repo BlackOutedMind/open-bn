@@ -6,6 +6,7 @@
 #define BNEXEC_H
 
 void bnReboot(void);
+void bnArmReboot(void);
 int ExecutePs1GameDisc(void);
 
 #endif

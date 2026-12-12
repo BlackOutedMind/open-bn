@@ -59,11 +59,12 @@ kmod:
 
 # Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
 # time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, usbpad, a module).
-# NOREBOOT=1 leaves the console running: the new files run from its next start.
+# The console restarts as from its menu when the running bn is of this tree (SIGUSR2), otherwise
+# restart it from the menu: a reboot from the shell hangs PSBBN. NOREBOOT=1: no restart.
 deploy: build need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) $(P) $(if $(NOREBOOT),--no-reboot)
 
-# Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
+# Put back what the first deploy replaced (the .orig files and the page XMLs), and restart as deploy does.
 rollback: need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
 
@@ -73,7 +74,7 @@ update: need-ps2
 	@[ -n "$(PKG)" ] || { echo "error: PKG=<update package> missing (see docs/updating.md)" >&2; exit 2; }
 	@.venv/bin/python tools/update_ps2.py $(PS2) $(PKG) $(ARGS) $(if $(NOREBOOT),--no-reboot)
 
-# Put back what the last make update replaced, and restart the console.
+# Put back what the last make update replaced; restart the console from its menu.
 update-rollback: need-ps2
 	@.venv/bin/python tools/update_ps2.py $(PS2) --rollback $(ARGS) $(if $(NOREBOOT),--no-reboot)
 

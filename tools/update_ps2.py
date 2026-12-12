@@ -319,13 +319,12 @@ async def main_async(host, mode, reboot):
         if mode == 'probe':
             return 0
         await s.run('sync')
-        if reboot:
-            # in the background, so that the session can end before the console goes down
-            s.writer.write(b'(sleep 2; reboot) >/dev/null 2>&1 &\r\n')
-            await asyncio.sleep(1)
-            print('restart    the console is restarting')
-        else:
-            print('restart    skipped (--no-reboot): the update runs from the next start')
+        # No reboot from here: /sbin/reboot from a shell leaves the PS2 on a black screen. PSBBN
+        # restarts by loading a program through /dev/akmem first and then calling /sbin/reboot
+        # (bn_do_reboot, src/app/bnexec.cpp), which its menu does.
+        await s.run('sync')
+        print('restart    not done: restart the console from the PSBBN menu, or power it off and on')
+        print('           (a reboot from the shell leaves PSBBN on a black screen)')
     finally:
         try:
             s.writer.write(b'exit\r\n')
@@ -365,7 +364,7 @@ def main():
         with open(f'{OUT}/{SCRIPT}', 'w', newline='\n') as f:
             f.write(PROBE if mode == 'probe' else rollback_script(maps))
     try:
-        return asyncio.run(main_async(host, mode, '--no-reboot' not in flags))
+        return asyncio.run(main_async(host, mode, False))
     except (OSError, asyncio.IncompleteReadError) + ps2().TIMEOUTS as e:
         sys.exit(f'error: {host}: {e}')
 

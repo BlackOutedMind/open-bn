@@ -82,10 +82,16 @@ this tree ([`docs/ssh.md`](ssh.md)).
 
 `make deploy PS2=<address>` does all of the below for you: it builds, installs `bn`, every module
 and the scripts over telnet (`tools/deploy_ps2.py`, after `make venv` once), keeping the installed
-files the first time, and restarts the console. `P="bn top"` installs only those parts (`bn`,
-`script` or a module's name), `NOREBOOT=1` leaves the console running. `make rollback
+files the first time. `P="bn top"` installs only those parts (`bn`, `script` or a module's
+name). `make rollback
 PS2=<address>` puts back the XMLs and the `.orig` files, removes the modules a deploy added (listed
-in `/opt0/bn/deploy-added.txt`) and restarts. The steps by hand:
+in `/opt0/bn/deploy-added.txt`). Both then restart the console the way its menu does, by sending
+`SIGUSR2` to the running `bn`: a `bn` of this tree restarts on it, and says so in
+`/var/run/bn.restart` (its pid and start time), which the tools check first, since an older `bn`
+would die of the signal. With an older `bn` running, restart from the PSBBN menu, or power the
+console off and on. `NOREBOOT=1` skips the restart. `/sbin/reboot` from a shell leaves PSBBN on a
+black screen: PSBBN restarts by loading a program through `/dev/akmem` first (`bn_do_reboot()` in
+`src/app/bnexec.cpp`, `docs/dnas.md`). The steps by hand:
 
 `bn` is `/opt0/bn/bn` on the PS2 (the `__linux.4` partition), started once by
 `/etc/rc.d/rc.bn` at boot. With the Definitive Patch, telnet is open (user `root`, see the

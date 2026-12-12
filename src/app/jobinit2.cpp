@@ -182,6 +182,10 @@ static void abrt_handler(int sig);
 static void alrm_handler(int sig);
 static void tstp_handler(int sig);
 static void term_handler(int sig);
+static void restart_handler(int sig);
+
+/* Set by SIGUSR2: restart the console as the menu does, at the end of the frame. */
+static volatile int s_restartRequested;
 
 /* Clears the screen and hides the cursor on /dev/console and sets its mode
    (KDSETMODE: graphics when mode == 0, text otherwise), then does the same on
@@ -257,6 +261,37 @@ int main(int argc, char **argv)
 	return 0;
 }
 
+/* Writes /var/run/bn.restart: "<pid> <start time>" of this bn (the 22nd field
+   of /proc/self/stat), which tells make deploy that this bn restarts the
+   console on SIGUSR2; the start time tells a stale file from an older bn that
+   got the same pid. */
+static void writeRestartMark()
+{
+	char buf[512];
+	int fd = open("/proc/self/stat", O_RDONLY);
+	int n, field = 1;
+	char *p;
+	FILE *fp;
+
+	if (fd < 0)
+		return;
+	n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	buf[n] = 0;
+	for (p = buf; *p != 0 && field < 22; p++)
+		if (*p == ' ')
+			field++;
+	if (field != 22)
+		return;
+	fp = fopen("/var/run/bn.restart", "wb");
+	if (fp) {
+		fprintf(fp, "%d %ld\n", getpid(), strtol(p, 0, 10));
+		fclose(fp);
+	}
+}
+
 /* Starts the subsystems before the frame loop: pid file, sound, file
    system, the graphics chain, pads and remote control, tables, parser,
    modules, scripts, windows, resources, sysconf, TextIM, errors, BN,
@@ -271,6 +306,7 @@ static void appStartup()
 		fprintf(fp, "%d", getpid());
 		fclose(fp);
 	}
+	writeRestartMark();
 	SndExtension_Init();
 	BBFileAccessInitCPP();
 	if (SysOption.getNewConsoleMode())
@@ -524,6 +560,10 @@ static void appFrameLoop()
 		appGraphRun();
 		appFontRun();
 
+		if (s_restartRequested) {
+			s_restartRequested = 0;
+			bnArmReboot();
+		}
 		if (launcher_switching != 0 || exit_flag != 0)
 			running_status = 0;
 	} while (running_status != 0);
@@ -915,6 +955,13 @@ void InitInterupt(void)
 		signal(SIGTSTP, tstp_handler);
 	if (signal(SIGTERM, SIG_IGN) != SIG_IGN)
 		signal(SIGTERM, term_handler);
+	signal(SIGUSR2, restart_handler);
+}
+
+static void restart_handler(int sig)
+{
+	signal(sig, restart_handler);
+	s_restartRequested = 1;
 }
 
 static void quit_handler(int sig)

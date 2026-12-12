@@ -18,7 +18,9 @@ every part that was built is installed, except ssh, installed only when named (`
    - each file is downloaded next to its place and moved over it, so a failed download leaves the
      installed one alone, and the running bn is never written to;
    - the scripts are unpacked and the XMLs made to name the .amx files;
-3. the console restarts (--no-reboot: it does not, and the new bn runs from the next start).
+3. the console restarts the way its menu does it, when the running bn is one of this tree (it
+   restarts on SIGUSR2); otherwise restart it from the PSBBN menu, or power it off and on.
+   /sbin/reboot from a shell leaves PSBBN on a black screen. --no-reboot: no restart.
 
 ssh (build/ssh/, tools/build_ssh.py) installs the SSH server in /opt0/ssh/: dropbearmulti and
 tools/ssh/sshd.sh, adds `sh /opt0/ssh/sshd.sh` to /opt0/bn/autostart.sh (which bn runs when it
@@ -28,8 +30,8 @@ usbpad installs the USB pad module as /opt0/bn/usbpad.o, adds a line that insmod
 /opt0/bn/autostart.sh, and loads it now if it is not loaded.
 
 --rollback puts back the XMLs, takes the usbpad line out of autostart.sh, then every <file>.orig, removes the files listed in
-deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start), and
-restarts. The .orig files stay, so a later deploy still keeps the originals.
+deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start),
+and restarts as a deploy does. The .orig files stay, so a later deploy still keeps the originals.
 Only the .orig files of an earlier deploy are taken as originals: never copy a build over them.
 """
 import asyncio
@@ -142,6 +144,17 @@ fi
 '''
 
 
+# Asks the running bn to restart the console, when it can (see main_async); exits 1 when it cannot.
+RESTART = r'''P=$(cat /var/run/bn.pid 2>/dev/null)
+[ -n "$P" ] || exit 1
+set -- $(cat /var/run/bn.restart 2>/dev/null)
+M=$1; T=$2
+set -- $(cat /proc/$P/stat 2>/dev/null)
+[ "$M" = "$P" ] && [ -n "$T" ] && [ "$T" = "${22}" ] || exit 1
+kill -USR2 $P
+'''
+
+
 def built_parts():
     parts = []
     if os.path.exists(f'{BUILD}/bn.elf'):
@@ -210,14 +223,21 @@ async def main_async(host, parts, rollback, reboot):
         if rc:
             sys.exit(f'error: {"rollback" if rollback else "deploy"} stopped on the console ({rc}); '
                      'what was done before the error stays, run it again or make rollback')
+        # /sbin/reboot from a shell leaves the PS2 on a black screen: PSBBN restarts by loading a
+        # program through /dev/akmem first (bn_do_reboot, src/app/bnexec.cpp). A bn of this tree
+        # does that on SIGUSR2, and says so in /var/run/bn.restart ("<pid> <start time>"); an older
+        # bn would die of the signal, so it is sent only when the file matches the running bn.
+        await s.run('sync')
         if reboot:
-            await s.run('sync')
-            # in the background, so that the session can end before the console goes down
-            s.writer.write(b'(sleep 2; reboot) >/dev/null 2>&1 &\r\n')
-            await asyncio.sleep(1)
-            print('restart    the console is restarting')
-        else:
-            print('restart    skipped (--no-reboot): the new files run from the next start')
+            with open(f'{BUILD}/{SCRIPT}', 'w', newline='\n') as f:
+                f.write(RESTART)
+            rc, out = await s.run(f'wget -q -O /tmp/bn-restart.sh {url}/{SCRIPT} && sh /tmp/bn-restart.sh; '
+                                  'R=$?; rm -f /tmp/bn-restart.sh; (exit $R)')
+            if rc == 0:
+                print('restart    the console is restarting (as from the PSBBN menu)')
+                return 0
+        print('restart    not done: restart the console from the PSBBN menu, or power it off and on')
+        print('           (the running bn cannot restart it on request; a bn of this tree can)')
     finally:
         try:
             s.writer.write(b'exit\r\n')

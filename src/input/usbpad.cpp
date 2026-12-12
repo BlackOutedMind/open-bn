@@ -125,7 +125,7 @@ struct UsbPad {
 	UsbUrb urb;
 	unsigned char report[REPORT_MAX];
 	UsbUrb outUrb;
-	unsigned char out[8];
+	unsigned char out[32]; /* output report on the interrupt OUT endpoint */
 	unsigned short buttons; /* active high */
 	unsigned char stick[4]; /* LX, LY, RX, RY, 128 = centre */
 	unsigned char l2, r2;   /* analogue triggers, 0..255 */
@@ -224,9 +224,62 @@ static int ctrl(int fd, int type, int req, int value, int index, void *data, int
 	return ioctl(fd, USBDEVFS_CONTROL, &c);
 }
 
+/* Sends p->out[0..len) on the OUT endpoint, without waiting for it: reap()
+   skips the URB when it completes. */
+static void submit_out(UsbPad *p, int len)
+{
+	memset(&p->outUrb, 0, sizeof p->outUrb);
+	p->outUrb.type = URB_TYPE_BULK;
+	p->outUrb.endpoint = p->epOut;
+	p->outUrb.buffer = p->out;
+	p->outUrb.buffer_length = len;
+	p->outUrb.usercontext = 0;
+	if (ioctl(p->fd, USBDEVFS_SUBMITURB, &p->outUrb) < 0)
+		usb_log("%03d/%03d: output report failed: %s", p->bus, p->dev, strerror(errno));
+}
+
+/* The DualShock 3 player LEDs: output report 1 (rumble off, then the LED
+   bitmap, LED 1 = 0x02 .. LED 4 = 0x10, then the blink timing of each LED),
+   sent as a HID SET_REPORT on the control endpoint like the PS3 does. */
+static void ds3_leds(UsbPad *p)
+{
+	static const unsigned char led[5] = { 0xff, 0x27, 0x10, 0x00, 0x32 }; /* steady on */
+	unsigned char r[36];
+	int i, rc;
+
+	memset(r, 0, sizeof r);
+	r[0] = 0x01;
+	r[2] = 0xff; /* rumble: right duration, force 0, left duration, force 0 */
+	r[4] = 0xff;
+	r[10] = 0x02 << p->port;
+	for (i = 0; i < 4; i++)
+		memcpy(r + 11 + 5 * i, led, sizeof led);
+	rc = ctrl(p->fd, 0x21, 0x09, 0x0201, p->ifnum, r, sizeof r);
+	usb_log("%03d/%03d: DualShock 3 LED %d: %d (%s)", p->bus, p->dev, p->port + 1, rc,
+	    rc < 0 ? strerror(errno) : "ok");
+}
+
+/* The DualShock 4 light bar in the colour of the player, as on a PS4: blue,
+   red, green, pink. Output report 5 on the interrupt OUT endpoint. */
+static void ds4_lightbar(UsbPad *p)
+{
+	static const unsigned char rgb[4][3] = { { 0x00, 0x00, 0x40 }, { 0x40, 0x00, 0x00 }, { 0x00, 0x40, 0x00 },
+		{ 0x20, 0x00, 0x20 } };
+
+	memset(p->out, 0, 32);
+	p->out[0] = 0x05;
+	p->out[1] = 0x07; /* rumble (off), light bar, blink (off) */
+	p->out[6] = rgb[p->port & 3][0];
+	p->out[7] = rgb[p->port & 3][1];
+	p->out[8] = rgb[p->port & 3][2];
+	submit_out(p, 32);
+	usb_log("%03d/%03d: DualShock 4 light bar for player %d", p->bus, p->dev, p->port + 1);
+}
+
 /* What starts a pad sending reports: the DualShock 3 waits for a request of
    its feature report 0xF2 (or a set of 0xF4); an Xbox 360 pad is told which
-   player LED to light, which some clones need first. */
+   player LED to light, which some clones need first. Each pad then shows the
+   player number of the PS2 port it is merged into. */
 static void pad_start(UsbPad *p)
 {
 	if (p->type == PAD_DS3) {
@@ -239,17 +292,14 @@ static void pad_start(UsbPad *p)
 
 		usb_log("%03d/%03d: DualShock 3 start: get 0xF2 %d (%s), set 0xF4 %d (%s)", p->bus, p->dev, r1,
 		    r1 < 0 ? strerror(e1) : "ok", r2, r2 < 0 ? strerror(errno) : "ok");
+		ds3_leds(p);
+	} else if (p->type == PAD_DS4 && p->epOut != 0) {
+		ds4_lightbar(p);
 	} else if (p->type == PAD_X360 && p->epOut != 0) {
 		p->out[0] = 0x01;
 		p->out[1] = 0x03;
 		p->out[2] = 0x06 + p->port; /* player 1..4 LED on */
-		memset(&p->outUrb, 0, sizeof p->outUrb);
-		p->outUrb.type = URB_TYPE_BULK;
-		p->outUrb.endpoint = p->epOut;
-		p->outUrb.buffer = p->out;
-		p->outUrb.buffer_length = 3;
-		p->outUrb.usercontext = 0;
-		ioctl(p->fd, USBDEVFS_SUBMITURB, &p->outUrb);
+		submit_out(p, 3);
 	}
 }
 

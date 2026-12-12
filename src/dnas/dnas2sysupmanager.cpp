@@ -78,8 +78,8 @@ int DNAS2SysupManager::LoadSysupDef()
 		char ustar[6];
 		if (scepfsRead(fd, &hdr, sizeof(hdr)) != (int)sizeof(hdr)) {
 			r = -1004;
-		} else if (scepfsLseek(fd, 257, 0) == 257 && scepfsRead(fd, ustar, 5) == 5 &&
-		    strncmp(ustar, "ustar", 5) == 0) {
+		} else if (scepfsLseek(fd, 257, 0) == 257 && scepfsRead(fd, ustar, 5) == 5
+		    && strncmp(ustar, "ustar", 5) == 0) {
 			/* open-bn: a tar archive is an open-bn update (DNAS2Sysupdater::SysupTar) */
 			scepfsClose(fd);
 			m_status.step = 0;

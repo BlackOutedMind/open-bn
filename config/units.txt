@@ -24,6 +24,7 @@ src/app/bnapp.cpp | -fno-exceptions -DNDEBUG
 src/app/bnhdd.cpp | -fno-exceptions -DNDEBUG
 src/app/bnmisc.cpp | -fno-exceptions -DNDEBUG
 src/app/bncdsearch.cpp | -fno-exceptions -DNDEBUG
+src/app/bncdinfo.c | -DNDEBUG
 src/app/bnsysconf.cpp | -fno-exceptions -DNDEBUG
 src/app/buffer_tostring.cpp | -fno-exceptions -DNDEBUG
 src/thread/thposixthread_nocode.cpp | -fno-exceptions

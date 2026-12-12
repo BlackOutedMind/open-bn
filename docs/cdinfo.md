@@ -25,6 +25,19 @@ hand.
 
 A disc the server does not know keeps the default names, as before.
 
+## Album covers
+
+When MusicBrainz names the disc, `bn` also fetches the front cover of that release (250 pixels) from the
+Cover Art Archive: `http://coverartarchive.org/release/<release id>/front-250`. That answer is a redirect to
+archive.org over `https`, so this needs the proxy of line 4 below. The cover is saved as
+`/opt0/bn/cddb/<disc id>.jpg`, next to the names, and the release id as a `# MBRELEASE=` line of the names, so
+a disc seen before gets its cover later without a new lookup. The music page of the CD shows it in the jacket
+panel (the 256 pixel image on the left) in place of the default icon.
+
+When the CD is ripped, the cover is copied into the folder of the new album as `cover.jpg`, and the page of
+any album of the hard disk that has a `cover.jpg` shows it. A release without a cover on the archive keeps the
+default icon (`/tmp/cdinfo.log` says `no cover`).
+
 ## Settings
 
 `/opt0/bn/sysconf/cddb`, optional, four lines:

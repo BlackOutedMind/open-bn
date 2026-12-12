@@ -16,6 +16,7 @@
 #include "mypad.h"
 #include "lib/resuid.h"
 #include "usbpad.h"
+#include "app/systemoptions.h"
 
 int myPad::aOpenCount[2][8];
 
@@ -35,21 +36,24 @@ static int open_as_root(const char *path, int flags)
 	return fd;
 }
 
-/* Where the cross/circle swap is set, by its first character: '0' off, '1'
-   on for every pad, anything else (or no file) on except for a pad that
-   claims a pressure mode but refuses it: the 8BitDo Retro Receiver for PS in
-   its default, white LED mode, which already sends cross and circle swapped.
-   A DualShock 1 (no pressure mode at all) is still swapped. */
+/* The confirm button is the "enter" of [pad] in system.ini, set in the
+   System Settings (SysOption.getPadEnter(): 1 when cross confirms). This file
+   can override it by its first character: '0' circle confirms, '1' cross
+   confirms for every pad. Without it, cross confirms as the settings say,
+   except for a pad that claims a pressure mode but refuses it: the 8BitDo
+   Retro Receiver for PS in its default, white LED mode, which already sends
+   cross and circle swapped. A DualShock 1 (no pressure mode at all) is still
+   swapped. */
 #define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
 
-/* 1 when cross confirms and circle goes back, 0 for the Japanese layout, 2
-   (the default) for 1 with the 8BitDo exception above; read once, at the
-   first packet. */
-static int s_swapCrossCircle = -1;
+/* The first character of PAD_SWAP_FILE ('2' without one), read once. */
+static int s_swapFile = -1;
 
+/* 1 when cross confirms and circle goes back, 0 for circle, 2 for 1 with the
+   8BitDo exception above. Follows the System Settings as they change. */
 static int swap_cross_circle()
 {
-	if (s_swapCrossCircle < 0) {
+	if (s_swapFile < 0) {
 		int fd = open_as_root(PAD_SWAP_FILE, O_RDONLY);
 		char c = '2';
 
@@ -58,9 +62,13 @@ static int swap_cross_circle()
 				c = '2';
 			close(fd);
 		}
-		s_swapCrossCircle = c == '0' ? 0 : c == '1' ? 1 : 2;
+		s_swapFile = c;
 	}
-	return s_swapCrossCircle;
+	if (s_swapFile == '0')
+		return 0;
+	if (s_swapFile == '1')
+		return 1;
+	return SysOption.getPadEnter() ? 2 : 0;
 }
 
 /* Pad debug log: when PAD_DEBUG_FILE exists, every change of the init state,
@@ -129,17 +137,28 @@ static int s_setActStat;
 #define PAD_PRESS_TRIES 3
 static int s_pressFails[2][8];
 
-static void swap_cross_circle_bits(unsigned short *raw, unsigned char *analog)
-{
-	unsigned short bits = *raw & 0x6000;
-	unsigned char c;
-
-	*raw = (*raw & ~0x6000) | ((bits & 0x2000) << 1) | ((bits & 0x4000) >> 1);
-	c = analog[9];
-	analog[9] = analog[10];
-	analog[10] = c;
-}
 static myPadActReq s_actReq;
+
+/* The pressures of circle and cross in m_neutral. */
+static const int PRESS_CIRCLE = 9;
+static const int PRESS_CROSS = 10;
+
+/*
+ * Swaps circle and cross in a word of buttons, active low or high. With cross
+ * as the confirm button, the circle and cross of the pad and of the remote go
+ * through it, so that the button that confirms gives PAD_CONFIRM; the keys
+ * named for what they do (ENTER, STOP) do not.
+ */
+unsigned short padSwapEnter(unsigned short buttons)
+{
+	unsigned short swapped = buttons & ~(PAD_CIRCLE | PAD_CROSS);
+
+	if (buttons & PAD_CIRCLE)
+		swapped |= PAD_CROSS;
+	if (buttons & PAD_CROSS)
+		swapped |= PAD_CIRCLE;
+	return swapped;
+}
 
 /* Clears the 2x8 open refcount table. */
 void myPad::Init()
@@ -481,16 +500,15 @@ float myPad::CalcStickSlantAngle(unsigned char x, unsigned char y)
 }
 
 /*
- * Reads a pad packet (32 bytes at this+24), merges the buttons read with the
- * caller's `force` mask, computes the press/release edges, runs the
- * auto-repeat state machine and integrates the two analogue sticks into a
- * floating-point position.
+ * Reads a pad packet (32 bytes at this+24), swaps its circle and cross when
+ * cross confirms, merges the buttons read with the caller's `force` mask (the
+ * remote and the keyboard, already given as the buttons the pages read),
+ * computes the press/release edges, runs the auto-repeat state machine and
+ * integrates the two analogue sticks into a floating-point position.
  * Packet (mode 0x79): +0 status (0 = valid), +1 mode, +2..3 buttons (active
- * low), +4 RX +5 RY +6 LX +7 LY, +8..19 pressures of right, left, up, down,
- * triangle, circle, cross, square, L1, R1, L2, R2.
- * Button bits: 0x10 up, 0x20 right, 0x40 down, 0x80 left, 0x100 L2,
- * 0x200 R2, 0x400 L1, 0x800 R1, 0x1000 triangle, 0x2000 circle,
- * 0x4000 cross, 0x8000 square. A button forced by `force` gets pressure 0xff.
+ * low, the PAD_* bits), +4 RX +5 RY +6 LX +7 LY, +8..19 pressures of right,
+ * left, up, down, triangle, circle, cross, square, L1, R1, L2, R2. A button
+ * forced by `force` gets pressure 0xff.
  * Stick integration: pos += sign(d) * d * d * 0.002f, clamped to [0, 640] on
  * X and [0, 896] on Y; the integer copy is (int)(pos + 0.5f).
  */
@@ -503,13 +521,29 @@ void myPad::pad_button_read(unsigned short force)
 	int merged;
 	short dx, dy;
 	unsigned char c;
-	int sw, portSwap;
+	int sw;
 
 	if (m_readMode == 1) {
-		if (read(m_fd, &m_bufStat, 32) == 0)
+		int n = read(m_fd, &m_bufStat, 32);
+
+		if (n == 0)
 			return;
 		if (m_bufStat != 0)
 			return;
+		/* Only a packet just read: after a failed read (-1) the buffer holds the
+		   last one, already swapped. Its pressures (m_neutral starts at +4) only
+		   when the packet has them. Cross confirms as swap_cross_circle says,
+		   but a pad that already sends them swapped (the 8BitDo receiver in
+		   white mode) is left as it is. */
+		sw = swap_cross_circle();
+		if (n > 0 && (sw == 1 || (sw == 2 && s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES))) {
+			m_bufBtn = padSwapEnter(m_bufBtn);
+			if (n > 4 + PRESS_CROSS) {
+				c = m_neutral[PRESS_CIRCLE];
+				m_neutral[PRESS_CIRCLE] = m_neutral[PRESS_CROSS];
+				m_neutral[PRESS_CROSS] = c;
+			}
+		}
 	} else {
 		m_bufStat = 0;
 		m_bufBtn = 0xffff;
@@ -532,22 +566,9 @@ void myPad::pad_button_read(unsigned short force)
 		m_bufMode = m_prevMode;
 	}
 	raw = m_bufBtn;
-	/* The pad port's pad is swapped unless padswap says otherwise or it is
-	   the 8BitDo receiver in white mode (which already sends X/O swapped);
-	   a USB pad merged into this port is always swapped when padswap is on.
-	   Pre-swap the port's own data when the two differ, then swap all. */
-	sw = swap_cross_circle();
-	portSwap = sw == 1 || (sw == 2 && s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES);
-	if (portSwap != (sw != 0))
-		swap_cross_circle_bits(&raw, m_neutral);
+	/* a USB pad given to this port, swapped as the settings say */
 	if (m_slot == 0)
-		UsbPad_Merge(m_port, &raw, m_neutral);
-	if (sw != 0) {
-		/* bn acts on circle as Enter and cross as Back: swapping the two in
-		   every packet makes the pad follow the cross-confirms layout in every
-		   page, the text input and the pressures alike. */
-		swap_cross_circle_bits(&raw, m_neutral);
-	}
+		UsbPad_Merge(m_port, &raw, m_neutral, swap_cross_circle() != 0);
 	merged = force | ~raw;
 	m_prevBtn = m_buttons[0].w;
 	m_buttons[0].w = merged;

@@ -13,13 +13,17 @@
 #                          install PSBBN update packages (Definitive Patch, language pack, channels)
 #                          on the PS2 at <ip> over the network, without taking the drive out
 #                          (docs/updating.md); make update-rollback / update-probe PS2=<ip>
+#   make release          pack the build as an update for PSBBN's own System Update, into build/ota/
+#                          (docs/ota.md); PUBLISH=1 also puts it on the branch ota for the console
+#   make ota-config PS2=<ip> [URL=...]  point the console's System Update at that update
+#   make ota-serve         serve the updates to the console over plain HTTP from this PC
 #   make ssh PS2=<ip>      build the SSH server (dropbear) and install and start it on the PS2 at <ip>
 #                          (docs/ssh.md); make ssh-build only builds it, into build/ssh/
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
 DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
 
-.PHONY: build compare test kmod deploy rollback update update-rollback update-probe ssh ssh-build need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
+.PHONY: build compare test kmod deploy rollback update update-rollback update-probe release ota-config ota-serve ssh ssh-build need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
 ## Build
 
@@ -55,11 +59,12 @@ kmod:
 
 # Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
 # time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, usbpad, a module).
-# NOREBOOT=1 leaves the console running: the new files run from its next start.
+# The console restarts as from its menu when the running bn is of this tree (SIGUSR2), otherwise
+# restart it from the menu: a reboot from the shell hangs PSBBN. NOREBOOT=1: no restart.
 deploy: build need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) $(P) $(if $(NOREBOOT),--no-reboot)
 
-# Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
+# Put back what the first deploy replaced (the .orig files and the page XMLs), and restart as deploy does.
 rollback: need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
 
@@ -69,7 +74,7 @@ update: need-ps2
 	@[ -n "$(PKG)" ] || { echo "error: PKG=<update package> missing (see docs/updating.md)" >&2; exit 2; }
 	@.venv/bin/python tools/update_ps2.py $(PS2) $(PKG) $(ARGS) $(if $(NOREBOOT),--no-reboot)
 
-# Put back what the last make update replaced, and restart the console.
+# Put back what the last make update replaced; restart the console from its menu.
 update-rollback: need-ps2
 	@.venv/bin/python tools/update_ps2.py $(PS2) --rollback $(ARGS) $(if $(NOREBOOT),--no-reboot)
 
@@ -87,6 +92,20 @@ ssh-build:
 
 ssh: ssh-build need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) ssh --no-reboot
+
+# Updates through PSBBN's own System Update (tools/ota.py, docs/ota.md). VERSION=, NOTES=<file>,
+# PUBLISH=1 pushes build/ota/ alone to the branch ota (with --force) for jsDelivr.
+release: build
+	@python3 tools/ota.py release $(if $(VERSION),--version $(VERSION)) $(if $(NOTES),--notes $(NOTES)) $(if $(PUBLISH),--publish)
+
+# Write the URL of the version list on the console (default: jsDelivr's copy of the branch ota);
+# OFF=1 removes it, so that the System Update asks the Definitive Patch's server again.
+ota-config: need-ps2
+	@.venv/bin/python tools/ota.py config $(PS2) $(URL) $(if $(OFF),--off)
+
+# Serve the branch ota to the console over plain HTTP (LOCAL=1: build/ota/ instead), on PORT=8080.
+ota-serve:
+	@python3 tools/ota.py serve --port $(or $(PORT),8080) $(if $(LOCAL),--local)
 
 need-ps2:
 	@[ -n "$(PS2)" ] || { echo "error: PS2=<address of the console> missing (see docs/building.md)" >&2; exit 2; }

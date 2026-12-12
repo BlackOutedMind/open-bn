@@ -36,8 +36,9 @@ What happens, per __linux.N partition of the packages:
      listed in PATH/.psbbn-update/added.txt (one level of undo: each update replaces the last
      backup);
    - it is extracted. tar unlinks a file before writing it, so the running bn is not written to;
-   - the X/O button textures and the screen size of the settings page (bn/data/tex/btn_*.tm2,
-     bn/script/utility/sysconf.xml) are kept as they were, as the Definitive installer does;
+   - the screen size of the settings page (bn/script/utility/sysconf.xml) is kept as it was, as
+     the Definitive installer does, and so are the lines of make deploy in bn/autostart.sh
+     (usbpad.o, the SSH server); the X/O choice is in system.ini since the Definitive Patch 5.1.0;
    - the .orig files of `make deploy` for files the update replaced are removed, so that
      `make rollback` does not put back an older bn.
 3. sync, and the console restarts.
@@ -80,7 +81,9 @@ STEP_TIMEOUT = 3600  # a language pack is a few hundred MB, the console's networ
 USER_DATA = {7, 8}  # left alone by the Definitive installer on an update
 LINUX = re.compile(r'^__linux\.(\d+)$')
 # Files of __linux.4 that hold the user's choices, kept as they were (PSBBN-Installer.sh, MODE=update)
-KEEP = ['bn/data/tex/btn_r.tm2', 'bn/data/tex/btn_d.tm2']
+# Files of __linux.4 kept as they were. None since the Definitive Patch 5.1.0: the confirm button is the
+# [pad] enter of system.ini, which bn reads, and the installer no longer swaps the button textures.
+KEEP = []
 SYSCONF = 'bn/script/utility/sysconf.xml'
 DEPLOY_ORIG = {'bn/bn'}  # files of __linux.4 a deploy keeps as .orig, besides bn/modules/*.so
 
@@ -130,16 +133,15 @@ cd /
 
 # Run in __linux.4 around the extraction: the X/O textures as they were, and the screen size of the
 # settings page put back into the new sysconf.xml (the installer does the same with sed).
-KEEP_BEFORE = r'''for k in {keep}; do
-  if [ -e "$k" ]; then cp -p "$k" "$D/${{k##*/}}.keep"; fi
-done
+KEEP_BEFORE = r'''if [ -e bn/autostart.sh ]; then
+  grep -e usbpad.o -e /opt0/ssh/sshd.sh bn/autostart.sh > $D/autostart.keep || true
+fi
+{keep_save}
 V=
 if [ -e {sysconf} ] && command -v perl >/dev/null; then
   V=$(perl -0ne 'print $1 if /<menu id="sysconf_value_2_0">.*?<item value="([^"]*)"/s' {sysconf})
 fi'''
-KEEP_AFTER = r'''for k in {keep}; do
-  if [ -e "$D/${{k##*/}}.keep" ]; then mv "$D/${{k##*/}}.keep" "$k"; fi
-done
+KEEP_AFTER = r'''{keep_restore}
 if [ -n "$V" ]; then
   export V
   perl -0pi -e 's{{(<menu id="sysconf_value_2_0">.*?<item value=")[^"]*}}{{$1$ENV{{V}}}}s' {sysconf}
@@ -152,6 +154,14 @@ for f in {orig}; do
     mv $D/da.txt bn/deploy-added.txt
   fi
 done
+if [ -s $D/autostart.keep ]; then
+  while read -r l; do
+    if ! grep -qxF "$l" bn/autostart.sh 2>/dev/null; then
+      echo "$l" >> bn/autostart.sh; echo "keep       autostart.sh: $l"
+    fi
+  done < $D/autostart.keep
+fi
+rm -f $D/autostart.keep
 {xml}'''
 XML_ORIG = 'rm -f bn/script-xml.orig.tar.gz'
 
@@ -267,11 +277,13 @@ def build(packages, user_data, maps):
         need = (os.path.getsize(f'{OUT}/{pkg}') + 2 * size) // 1024 + 1024
         before = after = ''
         if n == 4:
-            keep = ' '.join(KEEP)
+            save = ''.join(f'if [ -e {k} ]; then cp -p {k} $D/{k.replace("/", "_")}.keep; fi\n' for k in KEEP)
+            restore = ''.join(f'if [ -e $D/{k.replace("/", "_")}.keep ]; then mv $D/{k.replace("/", "_")}.keep {k}; fi\n'
+                              for k in KEEP)
             orig = sorted(r for r in names if r in DEPLOY_ORIG or re.match(r'bn/modules/[^/]+\.so$', r))
             xml = XML_ORIG if any(re.match(r'bn/script/.*\.xml$', r) for r in names) else ''
-            before = KEEP_BEFORE.format(keep=keep, sysconf=SYSCONF)
-            after = KEEP_AFTER.format(keep=keep, sysconf=SYSCONF, orig=' '.join(orig) or '""', xml=xml)
+            before = KEEP_BEFORE.format(keep_save=save, sysconf=SYSCONF)
+            after = KEEP_AFTER.format(keep_restore=restore, sysconf=SYSCONF, orig=' '.join(orig) or '""', xml=xml)
         lines.append(PARTITION.format(n=n, where=where(n, maps), state=STATE, tops=tops, need=need,
                                       pkg=pkg, files=files, count=len(names), keep_before=before,
                                       keep_after=after))
@@ -319,13 +331,12 @@ async def main_async(host, mode, reboot):
         if mode == 'probe':
             return 0
         await s.run('sync')
-        if reboot:
-            # in the background, so that the session can end before the console goes down
-            s.writer.write(b'(sleep 2; reboot) >/dev/null 2>&1 &\r\n')
-            await asyncio.sleep(1)
-            print('restart    the console is restarting')
-        else:
-            print('restart    skipped (--no-reboot): the update runs from the next start')
+        # No reboot from here: /sbin/reboot from a shell leaves the PS2 on a black screen. PSBBN
+        # restarts by loading a program through /dev/akmem first and then calling /sbin/reboot
+        # (bn_do_reboot, src/app/bnexec.cpp), which its menu does.
+        await s.run('sync')
+        print('restart    not done: restart the console from the PSBBN menu, or power it off and on')
+        print('           (a reboot from the shell leaves PSBBN on a black screen)')
     finally:
         try:
             s.writer.write(b'exit\r\n')
@@ -365,7 +376,7 @@ def main():
         with open(f'{OUT}/{SCRIPT}', 'w', newline='\n') as f:
             f.write(PROBE if mode == 'probe' else rollback_script(maps))
     try:
-        return asyncio.run(main_async(host, mode, '--no-reboot' not in flags))
+        return asyncio.run(main_async(host, mode, False))
     except (OSError, asyncio.IncompleteReadError) + ps2().TIMEOUTS as e:
         sys.exit(f'error: {host}: {e}')
 

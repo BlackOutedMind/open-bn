@@ -29,10 +29,22 @@ make update-rollback PS2=192.168.1.50       # put back what the last update repl
 ```
 
 `PKG` lists the packages in the order to apply them: the patch, then the language pack, then the
-channels, as the installer does. `NOREBOOT=1` leaves the console running. `ARGS` passes other
+channels, as the installer does. `ARGS` passes other
 options of `tools/update_ps2.py`: `--user-data` also writes `__linux.7` (shortcuts, settings) and
 `__linux.8` (music), which an update leaves alone by default, as the installer does; `--map
 4=/opt0` names a mount point by hand.
+
+## With your own build
+
+An official package replaces `/opt0/bn/bn` and the modules with CosmicScale's. To run this
+repository's build on top of the new version, deploy it again afterwards:
+
+```
+make update PS2=<ip> PKG="..."      # CosmicScale's update
+make build && make deploy PS2=<ip>  # then your build over it
+```
+
+`make deploy` alone does not install an official update: it only copies what `make build` made.
 
 ## What it does and keeps
 
@@ -44,12 +56,18 @@ For each `__linux.N` partition in the packages, on the console:
    so a broken download changes nothing;
 3. saves the files it is about to replace in `.psbbn-update/backup.tar.gz` at the root of the
    partition and lists the files it adds in `.psbbn-update/added.txt` (one level of undo);
-4. extracts it, keeping the X/O button textures and the screen size of the settings page as they
-   were, and forgets the `.orig` files of `make deploy` for the files it replaced, so that
+4. extracts it, keeping the screen size of the settings page and the
+   lines `make deploy` added to `/opt0/bn/autostart.sh` (the USB pad module, the SSH server), and forgets the `.orig` files of `make deploy` for the files it replaced, so that
    `make rollback` does not bring back an older `bn`;
-5. syncs and restarts the console.
+5. syncs the disk; restart the console from the PSBBN menu (a reboot from the shell hangs it).
 
 ## Limits
+
+- Since the Definitive Patch 5.1.0 the confirm button (X or O) is a System Setting of PSBBN, kept
+  as `[pad] enter` in `__sysconf/conf/system.ini`, a PFS partition that this tool cannot write. The
+  PC installer adds it (cross for every language but Japanese) when it is missing; after an update
+  through this tool, set it once in the System Settings instead (or write `1` in
+  `/opt0/bn/sysconf/padswap`, which this `bn` reads first).
 
 - Files for the PFS partitions (`__system`, `__sysconf`, `__contents`, `__common`), such as the
   kernel in `__system/p2lboot/vmlinux` or OSDMenu, cannot be written from PSBBN's Linux. They

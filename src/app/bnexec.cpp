@@ -559,6 +559,12 @@ static void bn_arm_reboot(void)
 	g_rebootEnabled = 1;
 }
 
+/* Arms the reboot the menu does, from outside the scripts (SIGUSR2, jobinit2.cpp). */
+void bnArmReboot(void)
+{
+	bn_arm_reboot();
+}
+
 void bnReboot(void)
 {
 	if (g_rebootEnabled != 0)

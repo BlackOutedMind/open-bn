@@ -1,0 +1,63 @@
+# Updates through PSBBN's System Update
+
+PSBBN can update itself from its own menu (Utility › System Update). This `bn` can take its
+updates from this repository's GitHub: `make release` packs a build, and the console downloads and
+installs it from that menu, with the drive left in the console.
+
+## Once
+
+1. Install a `bn` that has this support on the console the usual way: `make build && make deploy
+   PS2=<ip>` (docs/building.md).
+2. Point its System Update at this repository: `make ota-config PS2=<ip>`. That writes
+   `http://cdn.jsdelivr.net/gh/<owner>/<repo>@ota/bnversion.svr` (from the `origin` remote) to
+   `/opt0/bn/sysconf/bnupdate.txt`. `URL=...` sets another URL, and `OFF=1` removes the file, so
+   that the System Update uses the Definitive Patch's server again.
+
+## Each release
+
+```
+make release PUBLISH=1               # build, pack into build/ota/, push to the branch ota
+```
+
+Then on the console: Utility › System Update. It shows the notes (`NOTES=<file>`, in place of
+Sony's license agreement), downloads the update, installs it and restarts. `VERSION=<name>` names
+the release (default `OPENBN-<UTC date>.<time>-<commit>`). The console compares it with the first
+line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told it is
+up to date.
+
+`make rollback PS2=<ip>` undoes an update as it undoes a deploy: the update is a `make deploy` run
+by the console itself, so it keeps the same `.orig` files.
+
+## Why jsDelivr, or a PC
+
+The console's HTTPS stops at TLS 1.0, and GitHub accepts TLS 1.2 or later, so the console cannot
+download from GitHub itself. Two plain-HTTP copies of the branch `ota` work instead:
+
+- jsDelivr (`cdn.jsdelivr.net`) mirrors public GitHub repositories and also answers over plain
+  HTTP. `PUBLISH=1` asks it to refresh its copy. Nothing runs on the PC, but jsDelivr serves no file
+  above 20 MB (`make release` warns), and this has not been tried from a console yet.
+- `make ota-serve` on a PC of the same network fetches each file from GitHub over HTTPS and serves
+  it to the console over HTTP. Run `make ota-config PS2=<ip> URL=http://<PC>:8080/bnversion.svr`
+  once, and keep `make ota-serve` running while the console updates. `LOCAL=1` serves `build/ota/`
+  without publishing.
+
+## What is published
+
+The branch `ota` holds only the latest release, in one commit pushed with `--force`:
+
+- `bnversion.svr`: the version list, `<version>,` (already installed) and `*,content-<version>.dat`
+  (any other version). The `*` line, and a URL relative to the list, are additions of this `bn`.
+- `content-<version>.dat`: a tar archive with `bn`, the modules, the scripts, `usbpad.o` and the
+  SSH server (`make ssh-build`) when they are built, `bnversion.dat`, and `run.sh`, the console side of `make deploy`. This `bn` takes a tar
+  archive where Sony's update has a `SceBNSysupDef` package of RPMs. It copies the archive to
+  `/bntmp`, unpacks it, and runs `run.sh` as root. The output goes to `/tmp/ota.log` on the
+  console.
+- `tmversion.dat`: empty (no top menu packages); `bneura.txt`: the notes.
+
+## Security
+
+The download is plain HTTP and is not signed. Anyone who can answer in place of the server, on your
+network or on the way to jsDelivr, can make the console run their `run.sh` as root. That is no
+worse than Sony's update with the Definitive Patch, which has the same limit (docs/scripts.md), but
+it is a reason to run System Update only when you have published a release. Signed updates are
+left for later.

@@ -636,14 +636,43 @@ static cell AMX_NATIVE_CALL n_sysUpdateClrFlag(AMX *amx, cell *params)
  * file /opt0/bn/sysconf/BNUPDATE. Text without line breaks is the URL alone,
  * otherwise "KEY=value" lines. The three values go to the script buffers.
  */
+/*
+ * open-bn: the update server can also be named in plain text, in
+ * /opt0/bn/sysconf/bnupdate.txt (same format, not encrypted; written by
+ * `make ota-config`), which wins over BNUPDATE. Returns its length read into
+ * buf, or -1 when there is none.
+ */
+#define BNUPDATE_TXT "/opt0/bn/sysconf/bnupdate.txt"
+
+static int ReadPlainUrlFile(char *buf, int max)
+{
+	int fd = open(BNUPDATE_TXT, O_RDONLY);
+	int n;
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, buf, max - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = 0;
+	/* one URL per file is the usual form: drop the line break an editor adds */
+	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
+		buf[--n] = 0;
+	return n;
+}
+
 static cell AMX_NATIVE_CALL n_sysUpdateGetUrl(AMX *amx, cell *params)
 {
 	static char s_urlBuf[1024];
 	cell *cptr;
 	unsigned int len;
 	int size;
-	int fd = open("/opt0/bn/sysconf/BNUPDATE", O_RDONLY);
+	int fd;
 
+	if (ReadPlainUrlFile(s_urlBuf, 1024) > 0)
+		goto parsed;
+	fd = open("/opt0/bn/sysconf/BNUPDATE", O_RDONLY);
 	if (fd < 0)
 		return -1;
 	size = lseek(fd, 0, SEEK_END);
@@ -663,6 +692,7 @@ static cell AMX_NATIVE_CALL n_sysUpdateGetUrl(AMX *amx, cell *params)
 	if (len >= 1023)
 		return -4;
 	s_urlBuf[len] = 0;
+parsed:
 	if (HasEol(s_urlBuf)) {
 		if (ParseConfText(s_urlBuf) != 0)
 			return -5;
@@ -773,7 +803,8 @@ static cell AMX_NATIVE_CALL n_sysUpdateChkBnVer(AMX *amx, cell *params)
 	found = 0;
 	p = s_listBuf;
 	while ((tok = strsep(&p, "\n")) != 0 && strlen(tok) != 0) {
-		if (strncmp(ver, tok, strlen(ver)) == 0) {
+		/* open-bn: a "*,url" line is for every version the list does not name */
+		if (strncmp(ver, tok, strlen(ver)) == 0 || strncmp(tok, "*,", 2) == 0) {
 			strsep(&tok, ",");
 			if (tok == 0)
 				tok = "";
@@ -783,6 +814,19 @@ static cell AMX_NATIVE_CALL n_sysUpdateChkBnVer(AMX *amx, cell *params)
 	}
 	if (!found)
 		return -12;
+	/* open-bn: a URL without a scheme is relative to the list's own URL */
+	if (strlen(tok) != 0 && strstr(tok, "://") == 0) {
+		static char s_absUrl[1024];
+		const char *base = s_conf.url.c_str();
+		const char *slash = strrchr(base, '/');
+		int n = slash ? slash - base + 1 : 0;
+
+		if (n + strlen(tok) >= sizeof(s_absUrl))
+			return -12;
+		memcpy(s_absUrl, base, n);
+		strcpy(s_absUrl + n, tok);
+		tok = s_absUrl;
+	}
 	if (!amx_addr_ok(amx, params[1], strlen(tok) + params[1])) {
 		amx_RaiseError(amx, 5);
 		return 0;

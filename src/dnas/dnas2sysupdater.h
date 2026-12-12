@@ -29,6 +29,7 @@ public:
 	int SysupMBR(sysupCommandList *list);
 	int SysupPFS(sysupCommandList *list);
 	int SysupRPM(sysupCommandList *list);
+	int SysupTar(const char *path);
 
 	int checkDataTagNumOnList(sysupCommandList *list, unsigned int tagA, unsigned int idxB);
 	int doSysupRPMDataCheckSig(sysupCommandList *list, unsigned int tagA, unsigned int idxB);

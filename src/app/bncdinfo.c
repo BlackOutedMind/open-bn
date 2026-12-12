@@ -35,6 +35,12 @@
 /* The client and version of the hello when the settings give only an email address. */
 #define CDINFO_CLIENT "PSBBN-open-bn-MusicChannel 1.0"
 #define CDINFO_LOG "/tmp/cdinfo.log"
+/* The front cover of a release found on MusicBrainz, 250 pixels wide, from the Cover Art Archive (which redirects to
+   archive.org, over https: through the proxy of the settings). Saved as /opt0/bn/cddb/<disc id>.jpg. */
+#define CDINFO_COVER_URL "http://coverartarchive.org/release/%s/front-250"
+#define CDINFO_COVER_MAX (2 * 1024 * 1024)
+/* In a cache entry, the line of the MusicBrainz release (a comment for the xmcd format). */
+#define CDINFO_MBID_KEY "# MBRELEASE="
 
 #define CDINFO_MAX_TRACKS 99
 #define CDINFO_TEXT 256
@@ -55,6 +61,8 @@ typedef struct {
 	char artist[CDINFO_TEXT];
 	char year[16];
 	char genre[64];
+	char mbid[40];                      /* the MusicBrainz release, or "" */
+	int cover;                          /* 1 when /opt0/bn/cddb/<disc id>.jpg is there */
 	int count;                          /* tracks of the TOC, data tracks included */
 	int data[CDINFO_MAX_TRACKS];
 	char track[CDINFO_MAX_TRACKS][CDINFO_TEXT];
@@ -181,9 +189,48 @@ static int wait_fd(int fd, int write, int sec)
 	return select(fd + 1, write ? 0 : &set, write ? &set : 0, 0, &tv);
 }
 
+static int http_request(int https, const char *host, int port, const char *path, const char *query);
+
 /* GETs http[s]://host:port/path?query into reply (NUL-terminated body), through the proxy if there is one (the
    proxy speaks TLS to an https server); returns the body length, or -1. */
 static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
+{
+	int fd = http_request(https, host, port, path, query);
+	int len = 0;
+	int n;
+	char *body;
+
+	if (fd < 0)
+		return -1;
+	while (len < max - 1) {
+		if (wait_fd(fd, 0, 15) <= 0)
+			break;
+		n = read(fd, reply + len, max - 1 - len);
+		if (n <= 0)
+			break;
+		len += n;
+	}
+	close(fd);
+	reply[len] = 0;
+
+	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
+		reply[strcspn(reply, "\r\n")] = 0;
+		cdinfo_log("cdinfo: HTTP error from %s: %s", host, 0);
+		cdinfo_log("cdinfo: %s", reply, len);
+		return -1;
+	}
+	body = strstr(reply, "\r\n\r\n");
+	if (body == 0)
+		return -1;
+	body += 4;
+	len -= body - reply;
+	memmove(reply, body, len + 1);
+	return len;
+}
+
+/* Connects to host:port, or to the proxy, and sends the GET of path?query (path alone when query is 0 or ""); returns
+   the socket, to read the answer from, or -1. */
+static int http_request(int https, const char *host, int port, const char *path, const char *query)
 {
 	char target[1024];
 	char proxy[128];
@@ -196,10 +243,8 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	struct sockaddr_in sa;
 	char req[4096];
 	int fd;
-	int len = 0;
 	int n;
 	int flags;
-	char *body;
 
 	if (s_proxy[0] != 0) {
 		char *colon;
@@ -248,38 +293,16 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	fcntl(fd, F_SETFL, flags);
 
 	snprintf(req, sizeof(req),
-	    "GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\nAccept: */*\r\n"
+	    "GET %s%s%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\nAccept: */*\r\n"
 	    "Connection: close\r\n\r\n",
-	    target, query, host, s_contact[0] ? s_contact : "PS2 music channel");
+	    target, query && query[0] ? "?" : "", query ? query : "", host,
+	    s_contact[0] ? s_contact : "PS2 music channel");
 	n = strlen(req);
 	if (write(fd, req, n) != n) {
 		close(fd);
 		return -1;
 	}
-	while (len < max - 1) {
-		if (wait_fd(fd, 0, 15) <= 0)
-			break;
-		n = read(fd, reply + len, max - 1 - len);
-		if (n <= 0)
-			break;
-		len += n;
-	}
-	close(fd);
-	reply[len] = 0;
-
-	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
-		reply[strcspn(reply, "\r\n")] = 0;
-		cdinfo_log("cdinfo: HTTP error from %s: %s", host, 0);
-		cdinfo_log("cdinfo: %s", reply, len);
-		return -1;
-	}
-	body = strstr(reply, "\r\n\r\n");
-	if (body == 0)
-		return -1;
-	body += 4;
-	len -= body - reply;
-	memmove(reply, body, len + 1);
-	return len;
+	return fd;
 }
 
 /* Splits http[s]://host[:port]/path; returns 0 on success. */
@@ -316,6 +339,149 @@ static int parse_url(const char *url, int *https, char *host, int hmax, int *por
 	host[n] = 0;
 	snprintf(path, pmax, "%s", *slash ? slash : "/");
 	return 0;
+}
+
+/* Downloads url into the file dst (through dst.new), following up to 5 redirects; returns its size, or -1. */
+static int http_fetch_file(const char *url, const char *dst)
+{
+	char cur[512];
+	char host[128];
+	char path[384];
+	char head[4096];
+	char tmp[80];
+	int https;
+	int port;
+	int hops;
+
+	snprintf(cur, sizeof(cur), "%s", url);
+	snprintf(tmp, sizeof(tmp), "%s.new", dst);
+	for (hops = 0; hops < 6; hops++) {
+		int fd;
+		int len = 0;
+		int n;
+		int status;
+		char *end;
+
+		if (parse_url(cur, &https, host, sizeof(host), &port, path, sizeof(path)) != 0) {
+			cdinfo_log("cdinfo: bad URL %s", cur, 0);
+			return -1;
+		}
+		fd = http_request(https, host, port, path, 0);
+		if (fd < 0)
+			return -1;
+		/* the status line and the headers */
+		end = 0;
+		while (end == 0 && len < (int)sizeof(head) - 1) {
+			if (wait_fd(fd, 0, 15) <= 0 || (n = read(fd, head + len, sizeof(head) - 1 - len)) <= 0)
+				break;
+			len += n;
+			head[len] = 0;
+			end = strstr(head, "\r\n\r\n");
+		}
+		if (end == 0 || strncmp(head, "HTTP/1.", 7) != 0) {
+			cdinfo_log("cdinfo: no HTTP answer from %s", host, 0);
+			close(fd);
+			return -1;
+		}
+		status = atoi(head + 9);
+		if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+			char *loc = strstr(head, "\nLocation: ");
+
+			if (loc == 0)
+				loc = strstr(head, "\nlocation: ");
+			close(fd);
+			if (loc == 0 || loc > end)
+				return -1;
+			loc += 11;
+			n = strcspn(loc, "\r\n");
+			if (loc[0] == '/') {
+				/* a path on the same server */
+				snprintf(cur, sizeof(cur), "%s://%s:%d%.*s", https ? "https" : "http", host, port, n,
+				    loc);
+			} else {
+				snprintf(cur, sizeof(cur), "%.*s", n, loc);
+			}
+			continue;
+		}
+		if (status != 200) {
+			head[strcspn(head, "\r\n")] = 0;
+			cdinfo_log("cdinfo: cover: %s", head, status);
+			close(fd);
+			return -1;
+		}
+		{
+			int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+			int size = 0;
+			char buf[4096];
+			char *body = end + 4;
+
+			if (out < 0) {
+				close(fd);
+				return -1;
+			}
+			n = len - (body - head);
+			if (n > 0 && write(out, body, n) == n)
+				size = n;
+			while (
+			    size < CDINFO_COVER_MAX && wait_fd(fd, 0, 15) > 0 && (n = read(fd, buf, sizeof(buf))) > 0) {
+				if (write(out, buf, n) != n)
+					break;
+				size += n;
+			}
+			close(out);
+			close(fd);
+			if (size <= 0 || size >= CDINFO_COVER_MAX || rename(tmp, dst) != 0) {
+				unlink(tmp);
+				return -1;
+			}
+			return size;
+		}
+	}
+	cdinfo_log("cdinfo: too many redirects for %s", url, 0);
+	return -1;
+}
+
+/* The path of the cover of disc discid. */
+static void cover_path(const char *discid, char *path, int max)
+{
+	snprintf(path, max, "%s/%s.jpg", CDINFO_CACHE_DIR, discid);
+}
+
+/* Fetches the front cover of release mbid for disc discid when it is not there yet; returns 1 when it is there. */
+static int fetch_cover(const char *discid, const char *mbid)
+{
+	char path[64];
+	char url[160];
+	struct stat st;
+	int n;
+
+	cover_path(discid, path, sizeof(path));
+	if (stat(path, &st) == 0 && st.st_size > 0)
+		return 1;
+	if (mbid[0] == 0)
+		return 0;
+	mkdir(CDINFO_CACHE_DIR, 0755);
+	snprintf(url, sizeof(url), CDINFO_COVER_URL, mbid);
+	n = http_fetch_file(url, path);
+	cdinfo_log(n > 0 ? "cdinfo: cover of %s saved" : "cdinfo: no cover for %s", mbid, n);
+	return n > 0;
+}
+
+/* Copies the MusicBrainz release of the cache entry text (its CDINFO_MBID_KEY line) into mbid. */
+static void read_mbid(const char *text, char *mbid, int max)
+{
+	const char *p = strstr(text, CDINFO_MBID_KEY);
+	int n;
+
+	mbid[0] = 0;
+	if (p == 0)
+		return;
+	p += strlen(CDINFO_MBID_KEY);
+	n = strcspn(p, "\r\n");
+	if (n >= max)
+		return;
+	memcpy(mbid, p, n);
+	mbid[n] = 0;
 }
 
 /* Reads the settings: the CDDB server, its hello, the MusicBrainz server and the proxy; a URL "0" turns that lookup
@@ -887,6 +1053,21 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		return CDINFO_ERR_NOTFOUND;
 	}
 	rel_end = xml_close(rel, end, "release");
+	{
+		/* <release id="..."> */
+		char *gt = strchr(rel, '>');
+		char *idp = strstr(rel, " id=\"");
+
+		r->mbid[0] = 0;
+		if (idp != 0 && gt != 0 && idp < gt) {
+			int n = strcspn(idp + 5, "\"");
+
+			if (n < (int)sizeof(r->mbid)) {
+				memcpy(r->mbid, idp + 5, n);
+				r->mbid[n] = 0;
+			}
+		}
+	}
 	album[0] = 0;
 	artist[0] = 0;
 	year[0] = 0;
@@ -921,7 +1102,8 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		pick_end = pick != 0 ? xml_close(pick, rel_end, "medium") : 0;
 	}
 
-	len = snprintf(xmcd, xmax, "DTITLE=%s / %s\nDYEAR=%s\n", artist[0] ? artist : album, album, year);
+	len = snprintf(xmcd, xmax, "%s%s\nDTITLE=%s / %s\nDYEAR=%s\n", CDINFO_MBID_KEY, r->mbid,
+	    artist[0] ? artist : album, album, year);
 	/* the tracks of the medium go to the audio tracks of the TOC, in order */
 	t = 0;
 	for (trk = pick ? xml_find(pick, pick_end, "track") : 0; trk != 0 && len < xmax - 1;
@@ -960,10 +1142,15 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 		r->data[i] = toc.data[i];
 	cdinfo_log("cdinfo: disc %s, %d tracks", r->discid, toc.count);
 
-	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0 && parse_xmcd(reply, r) == 0)
-		return CDINFO_FOUND;
-
 	read_conf(url, sizeof(url), hello, sizeof(hello), mburl, sizeof(mburl));
+	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0) {
+		read_mbid(reply, r->mbid, sizeof(r->mbid));
+		if (parse_xmcd(reply, r) == 0) {
+			r->cover = fetch_cover(r->discid, r->mbid);
+			return CDINFO_FOUND;
+		}
+	}
+
 	if (mburl[0] != '0') {
 		xmcd = (char *)malloc(CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024);
 		if (xmcd != 0) {
@@ -972,6 +1159,8 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 				write_cache(r->discid, xmcd, strlen(xmcd));
 				if (parse_xmcd(xmcd, r) != 0)
 					state = CDINFO_ERR_NOTFOUND;
+				else
+					r->cover = fetch_cover(r->discid, r->mbid);
 			}
 			free(xmcd);
 		}
@@ -1099,6 +1288,10 @@ int bnCdInfoGet(int field, int index, char *value, int max)
 		case CDINFO_DISCID:
 			snprintf(text, sizeof(text), "%s", s_result.discid);
 			break;
+		case CDINFO_COVER:
+			if (s_result.cover)
+				snprintf(text, sizeof(text), "file:%s/%s.jpg", CDINFO_CACHE_DIR, s_result.discid);
+			break;
 		}
 	}
 	pthread_mutex_unlock(&s_lock);
@@ -1114,4 +1307,93 @@ int bnCdInfoGet(int field, int index, char *value, int max)
 	}
 	memcpy(value, text, len + 1);
 	return len;
+}
+
+/* The cover.jpg of the folder of the album url (a track or the folder; "file:" and the spaces after it are dropped)
+   into path; returns 0, or -1. */
+static int album_cover_path(const char *url, char *path, int max)
+{
+	const char *slash;
+	int n;
+
+	if (strncmp(url, "file:", 5) == 0)
+		url += 5;
+	while (url[0] == '/' && url[1] == '/')
+		url++;
+	n = strlen(url);
+	while (n > 0 && url[n - 1] == ' ')
+		n--;
+	for (slash = url + n - 1; slash >= url && *slash != '/'; slash--)
+		;
+	if (slash < url || url[0] != '/')
+		return -1;
+	snprintf(path, max, "%.*scover.jpg", (int)(slash - url + 1), url);
+	return 0;
+}
+
+/* Copies into value the url of the cover.jpg of the folder of the album url, when there is one; returns its length,
+   or -1. */
+int bnCdInfoAlbumCover(const char *url, char *value, int max)
+{
+	char path[512];
+	struct stat st;
+
+	if (album_cover_path(url, path, sizeof(path)) != 0 || stat(path, &st) != 0 || st.st_size <= 0)
+		return -1;
+	if ((int)strlen(path) + 6 > max)
+		return -1;
+	snprintf(value, max, "file:%s", path);
+	return strlen(value);
+}
+
+/* Copies the cover of the disc found into the folder dir of an album (as cover.jpg, readable by all), as root; returns
+   0, or -1 when there is no cover or it cannot be copied. dir may start with "file:" and end with a file name. */
+int bnCdInfoSaveCover(const char *dir)
+{
+	char src[64];
+	char dst[512];
+	char buf[4096];
+	uid_t ruid;
+	uid_t euid;
+	uid_t suid;
+	int root;
+	int in;
+	int out = -1;
+	int n;
+	int ret = -1;
+
+	pthread_mutex_lock(&s_lock);
+	if (s_state != CDINFO_FOUND || !s_result.cover) {
+		pthread_mutex_unlock(&s_lock);
+		return -1;
+	}
+	cover_path(s_result.discid, src, sizeof(src));
+	pthread_mutex_unlock(&s_lock);
+
+	if (album_cover_path(dir, dst, sizeof(dst)) != 0)
+		return -1;
+
+	root = getresuid(&ruid, &euid, &suid) == 0 && euid != 0 && setresuid(ruid, 0, suid) == 0;
+	in = open(src, O_RDONLY);
+	if (in >= 0)
+		out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (in >= 0 && out >= 0) {
+		ret = 0;
+		while ((n = read(in, buf, sizeof(buf))) > 0) {
+			if (write(out, buf, n) != n) {
+				ret = -1;
+				break;
+			}
+		}
+	}
+	if (in >= 0)
+		close(in);
+	if (out >= 0)
+		close(out);
+	if (ret != 0)
+		unlink(dst);
+	if (root)
+		setresuid(ruid, euid, suid);
+	cdinfo_log(ret == 0 ? "cdinfo: cover copied to %s" : "cdinfo: cannot copy the cover to %s", dst, 0);
+	return ret;
 }

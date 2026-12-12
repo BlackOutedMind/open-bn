@@ -640,7 +640,7 @@ static int deflected(unsigned char x, unsigned char y)
 	return x < 128 - 24 || x > 128 + 24 || y < 128 - 24 || y > 128 + 24;
 }
 
-int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog)
+int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int swap)
 {
 	/* pressure bytes (analog[4..15]): right, left, up, down, triangle, circle,
 	   cross, square, L1, R1, L2, R2 */
@@ -652,9 +652,16 @@ int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog)
 	for (i = 0; i < MAX_PADS; i++)
 		if (s_pads[i].fd >= 0 && s_pads[i].port == port)
 			p = &s_pads[i];
+	unsigned short held;
+
 	if (p == 0)
 		return 0;
-	*buttons &= ~p->buttons;
+	/* swap: cross confirms, so circle and cross trade places as on the pads of the ports */
+	held = p->buttons;
+	if (swap)
+		held =
+		    (held & ~(B_CIRCLE | B_CROSS)) | (held & B_CIRCLE ? B_CROSS : 0) | (held & B_CROSS ? B_CIRCLE : 0);
+	*buttons &= ~held;
 	if (deflected(p->stick[2], p->stick[3])) {
 		analog[0] = p->stick[2];
 		analog[1] = p->stick[3];
@@ -664,7 +671,7 @@ int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog)
 		analog[3] = p->stick[1];
 	}
 	for (i = 0; i < 12; i++)
-		if (p->buttons & press[i])
+		if (held & press[i])
 			analog[4 + i] = 0xff;
 	if (p->l2 > analog[14])
 		analog[14] = p->l2;

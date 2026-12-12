@@ -18,7 +18,9 @@ every part that was built is installed, except ssh, installed only when named (`
    - each file is downloaded next to its place and moved over it, so a failed download leaves the
      installed one alone, and the running bn is never written to;
    - the scripts are unpacked and the XMLs made to name the .amx files;
-3. the console restarts (--no-reboot: it does not, and the new bn runs from the next start).
+3. the console restarts the way its menu does it, when the running bn is one of this tree (it
+   restarts on SIGUSR2); otherwise restart it from the PSBBN menu, or power it off and on.
+   /sbin/reboot from a shell leaves PSBBN on a black screen. --no-reboot: no restart.
 
 ssh (build/ssh/, tools/build_ssh.py) installs the SSH server in /opt0/ssh/: dropbearmulti and
 tools/ssh/sshd.sh, adds `sh /opt0/ssh/sshd.sh` to /opt0/bn/autostart.sh (which bn runs when it
@@ -28,8 +30,8 @@ usbpad installs the USB pad module as /opt0/bn/usbpad.o, adds a line that insmod
 /opt0/bn/autostart.sh, and loads it now if it is not loaded.
 
 --rollback puts back the XMLs, takes the usbpad line out of autostart.sh, then every <file>.orig, removes the files listed in
-deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start), and
-restarts. The .orig files stay, so a later deploy still keeps the originals.
+deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start),
+and restarts as a deploy does. The .orig files stay, so a later deploy still keeps the originals.
 Only the .orig files of an earlier deploy are taken as originals: never copy a build over them.
 """
 import asyncio
@@ -43,9 +45,13 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # tools/test_ps2.py by its path, for the telnet session (login, Session.run)
+# (not needed to write the scripts alone: tools/ota.py imports this module without telnetlib3)
 _spec = importlib.util.spec_from_file_location('open_bn_test_ps2', os.path.join(ROOT, 'tools', 'test_ps2.py'))
 _ps2 = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_ps2)
+try:
+    _spec.loader.exec_module(_ps2)
+except ImportError:
+    _ps2 = None
 
 BUILD = 'build'
 SCRIPT = 'deploy/run.sh'  # under BUILD, written by this program, served with the rest
@@ -61,9 +67,14 @@ keep() {
   elif [ -e "$1" ]; then [ -e "$1.orig" ] || cp -p "$1" "$1.orig"
   else echo "$1" >> $A; fi
 }
+# fetch FILE DEST: FILE of the build, from the HTTP server $U, or from the directory $O where the
+# system update unpacked it (tools/ota.py)
+fetch() {
+  if [ -n "$O" ]; then cp "$O/$1" "$2"; else wget -q -O "$2" "$U/$1"; fi
+}
 get() {
   keep "$2"
-  wget -q -O "$2.new" "$U/$1"
+  fetch "$1" "$2.new"
   chmod $3 "$2.new"
   mv "$2.new" "$2"
   echo "deploy     $2"
@@ -100,7 +111,7 @@ grep -q "^usbpad " /proc/modules || insmod $B/usbpad.o || echo "warning: insmod 
 SCRIPTS = r'''cd $B/script
 X=../script-xml.orig.tar.gz
 [ -e $X ] || find . -name '*.xml' | tar czf $X -T -
-wget -q -O /tmp/script.tar.gz "$U/script.tar.gz"
+fetch script.tar.gz /tmp/script.tar.gz
 tar xzf /tmp/script.tar.gz
 rm /tmp/script.tar.gz
 find . -name '*.xml' | xargs perl -pi -e 's{(<SCRIPT\b[^>]*\bsrc=")([^"]+?)(?:\.amx)?"}{$1$2.amx"}g'
@@ -115,7 +126,7 @@ if [ -e $B/script-xml.orig.tar.gz ]; then
   cd $B/script && tar xzf ../script-xml.orig.tar.gz && cd /
   echo "rollback   $B/script XMLs"
 fi
-for f in $B/bn $B/modules/*.so; do
+for f in $B/bn $B/modules/*.so $B/sysconf/bnversion.dat; do
   [ -e "$f.orig" ] || continue
   cp -p "$f.orig" "$f.new" && mv "$f.new" "$f"
   echo "rollback   $f"
@@ -130,6 +141,17 @@ if [ -e $A ]; then
   while read f; do rm -f "$f"; echo "removed    $f"; done < $A
   rm $A
 fi
+'''
+
+
+# Asks the running bn to restart the console, when it can (see main_async); exits 1 when it cannot.
+RESTART = r'''P=$(cat /var/run/bn.pid 2>/dev/null)
+[ -n "$P" ] || exit 1
+set -- $(cat /var/run/bn.restart 2>/dev/null)
+M=$1; T=$2
+set -- $(cat /proc/$P/stat 2>/dev/null)
+[ "$M" = "$P" ] && [ -n "$T" ] && [ "$T" = "${22}" ] || exit 1
+kill -USR2 $P
 '''
 
 
@@ -201,14 +223,21 @@ async def main_async(host, parts, rollback, reboot):
         if rc:
             sys.exit(f'error: {"rollback" if rollback else "deploy"} stopped on the console ({rc}); '
                      'what was done before the error stays, run it again or make rollback')
+        # /sbin/reboot from a shell leaves the PS2 on a black screen: PSBBN restarts by loading a
+        # program through /dev/akmem first (bn_do_reboot, src/app/bnexec.cpp). A bn of this tree
+        # does that on SIGUSR2, and says so in /var/run/bn.restart ("<pid> <start time>"); an older
+        # bn would die of the signal, so it is sent only when the file matches the running bn.
+        await s.run('sync')
         if reboot:
-            await s.run('sync')
-            # in the background, so that the session can end before the console goes down
-            s.writer.write(b'(sleep 2; reboot) >/dev/null 2>&1 &\r\n')
-            await asyncio.sleep(1)
-            print('restart    the console is restarting')
-        else:
-            print('restart    skipped (--no-reboot): the new files run from the next start')
+            with open(f'{BUILD}/{SCRIPT}', 'w', newline='\n') as f:
+                f.write(RESTART)
+            rc, out = await s.run(f'wget -q -O /tmp/bn-restart.sh {url}/{SCRIPT} && sh /tmp/bn-restart.sh; '
+                                  'R=$?; rm -f /tmp/bn-restart.sh; (exit $R)')
+            if rc == 0:
+                print('restart    the console is restarting (as from the PSBBN menu)')
+                return 0
+        print('restart    not done: restart the console from the PSBBN menu, or power it off and on')
+        print('           (the running bn cannot restart it on request; a bn of this tree can)')
     finally:
         try:
             s.writer.write(b'exit\r\n')

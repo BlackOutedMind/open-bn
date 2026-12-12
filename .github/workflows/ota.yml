@@ -1,0 +1,104 @@
+# Builds bn on every push to main and publishes it to the branch ota, where the console's System
+# Update finds it through jsDelivr (docs/ota.md, "Automatic releases"). Nothing runs on a PC.
+#
+# The toolchain (Sony gcc and binutils, Small, PS2 Linux Kit headers) and the downloaded files
+# (orig/bn-jpn.elf, build/dl/) are cached: the first run builds and downloads them (about 1 GB from
+# archive.org, 15-30 minutes), later runs take a few minutes.
+#
+# Optional secret KSYMS_GZ: orig/ksyms.txt (cat /proc/ksyms on the console), as
+# `gzip -9c orig/ksyms.txt | base64 -w0`. With it the release also carries usbpad.o, built with the
+# console's symbol versions; without it usbpad.o is left out and the console keeps the one it has.
+name: OTA release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**.md', 'tests/**', 'LICENSE']
+  pull_request:  # build only, to check a change before it reaches main; nothing is published
+    paths-ignore: ['docs/**', '**.md', 'tests/**', 'LICENSE']
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Release notes shown on the console (empty: generated)'
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ota-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Restore the toolchain and the downloads
+        id: cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            docker/toolchain
+            docker/kit/rootfs
+            build/dl
+            orig/bn-jpn.elf
+          key: toolchain-v1-${{ hashFiles('docker/Dockerfile*', 'docker/patches/**', 'docker/small/**', 'docker/sonygcc/**', 'docker/sonybinutils/**', 'tools/fetch.py', 'tools/fetch_kit.py', 'tools/setup_cxx_headers.sh', 'tools/build_kmod.py', 'tools/build_ssh.py') }}
+
+      - name: Build image open-bn-env
+        run: make env
+
+      - name: Original executable (orig/bn-jpn.elf)
+        run: |
+          [ -e orig/bn-jpn.elf ] && exit 0
+          mkdir -p orig /tmp/lp && cd /tmp/lp
+          curl -fsSL --retry 5 --retry-delay 10 -o lp.tar.gz \
+            'https://archive.org/download/psbbn-definitive-patch-v4.1/language-pak-jpn-v1.1.0.tar.gz'
+          tar xzf lp.tar.gz './__linux.4/bn/bn'
+          mv __linux.4/bn/bn "$GITHUB_WORKSPACE/orig/bn-jpn.elf"
+          cd / && rm -rf /tmp/lp
+          echo '0bb9908a1d423edc77d116514003866898e5cf6b  orig/bn-jpn.elf' > /tmp/sum
+          cd "$GITHUB_WORKSPACE" && sha1sum -c /tmp/sum
+
+      - name: Toolchain (make bootstrap)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: make sony-gcc sony-binutils small kit headers
+
+      - name: Build bn, the modules and the scripts
+        run: make build
+
+      - name: Build the SSH server
+        run: make ssh-build
+
+      - name: Build usbpad.o
+        env:
+          KSYMS_GZ: ${{ secrets.KSYMS_GZ }}
+        run: |
+          if [ -z "$KSYMS_GZ" ]; then
+            echo "no secret KSYMS_GZ: usbpad.o left out of the release"
+            exit 0
+          fi
+          mkdir -p orig
+          printf '%s' "$KSYMS_GZ" | base64 -d | gunzip > orig/ksyms.txt
+          make kmod
+
+      - name: Drop the downloads the cache does not need
+        run: rm -f docker/kit/tmp/*.iso build/dl/psbbn-definitive-patch-*.tar.gz
+
+      - name: Pack (pull request, not published)
+        if: github.event_name == 'pull_request'
+        run: python3 tools/ota.py release
+
+      - name: Pack and publish to the branch ota
+        if: github.event_name != 'pull_request'
+        env:
+          NOTES: ${{ github.event.inputs.notes }}
+          TOKEN: ${{ github.token }}
+        run: |
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          set -- --publish
+          if [ -n "$NOTES" ]; then printf '%s\n' "$NOTES" > /tmp/notes.txt; set -- "$@" --notes /tmp/notes.txt; fi
+          python3 tools/ota.py release "$@"
+          echo "### Published $(head -1 build/ota/bnversion.svr | cut -d, -f1)" >> "$GITHUB_STEP_SUMMARY"

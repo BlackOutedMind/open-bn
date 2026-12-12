@@ -34,6 +34,23 @@ publishing). `make ota-serve` prints the version it serves, and the console's is
 `make rollback PS2=<ip>` undoes an update as it undoes a deploy: the update is a `make deploy` run
 by the console itself, so it keeps the same `.orig` files.
 
+## Automatic releases
+
+`.github/workflows/ota.yml` does `make release PUBLISH=1` on GitHub for every push to `main`
+(changes to `docs/`, `tests/` and `.md` files alone are skipped), so a console pointed at jsDelivr
+(`make ota-config PS2=<ip>`, once) is offered each new `main` from Utility › System Update, with no
+PC involved. Actions › OTA release › Run workflow starts one by hand, with release notes if wanted.
+
+- The first run builds the toolchain and downloads `orig/bn-jpn.elf`, the Definitive Patch files and
+  the PS2 Linux Kit disc from archive.org (about 1 GB, 15 to 30 minutes). They are cached, so later
+  runs take a few minutes. A change to `docker/` or to the fetch scripts rebuilds the cache.
+- `usbpad.o` is built only when the repository has the secret `KSYMS_GZ`, the console's
+  `/proc/ksyms` compressed: `gzip -9c orig/ksyms.txt | base64 -w0`, pasted in Settings › Secrets and
+  variables › Actions. Without it the release leaves `usbpad.o` out, and the console keeps its own.
+- The workflow and `make release PUBLISH=1` write the same branch: the last one wins.
+- The workflow needs Settings › Actions › General › Workflow permissions › "Read and write", or the
+  push to `ota` is refused.
+
 ## Why jsDelivr, or a PC
 
 The console's HTTPS stops at TLS 1.0, and GitHub accepts TLS 1.2 or later, so the console cannot

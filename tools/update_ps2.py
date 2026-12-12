@@ -37,7 +37,8 @@ What happens, per __linux.N partition of the packages:
      backup);
    - it is extracted. tar unlinks a file before writing it, so the running bn is not written to;
    - the X/O button textures and the screen size of the settings page (bn/data/tex/btn_*.tm2,
-     bn/script/utility/sysconf.xml) are kept as they were, as the Definitive installer does;
+     bn/script/utility/sysconf.xml) are kept as they were, as the Definitive installer does, and
+     so are the lines of make deploy in bn/autostart.sh (usbpad.o, the SSH server);
    - the .orig files of `make deploy` for files the update replaced are removed, so that
      `make rollback` does not put back an older bn.
 3. sync, and the console restarts.
@@ -130,7 +131,10 @@ cd /
 
 # Run in __linux.4 around the extraction: the X/O textures as they were, and the screen size of the
 # settings page put back into the new sysconf.xml (the installer does the same with sed).
-KEEP_BEFORE = r'''for k in {keep}; do
+KEEP_BEFORE = r'''if [ -e bn/autostart.sh ]; then
+  grep -e usbpad.o -e /opt0/ssh/sshd.sh bn/autostart.sh > $D/autostart.keep || true
+fi
+for k in {keep}; do
   if [ -e "$k" ]; then cp -p "$k" "$D/${{k##*/}}.keep"; fi
 done
 V=
@@ -152,6 +156,14 @@ for f in {orig}; do
     mv $D/da.txt bn/deploy-added.txt
   fi
 done
+if [ -s $D/autostart.keep ]; then
+  while read -r l; do
+    if ! grep -qxF "$l" bn/autostart.sh 2>/dev/null; then
+      echo "$l" >> bn/autostart.sh; echo "keep       autostart.sh: $l"
+    fi
+  done < $D/autostart.keep
+fi
+rm -f $D/autostart.keep
 {xml}'''
 XML_ORIG = 'rm -f bn/script-xml.orig.tar.gz'
 

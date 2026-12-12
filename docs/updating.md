@@ -34,6 +34,18 @@ options of `tools/update_ps2.py`: `--user-data` also writes `__linux.7` (shortcu
 `__linux.8` (music), which an update leaves alone by default, as the installer does; `--map
 4=/opt0` names a mount point by hand.
 
+## With your own build
+
+An official package replaces `/opt0/bn/bn` and the modules with CosmicScale's. To run this
+repository's build on top of the new version, deploy it again afterwards:
+
+```
+make update PS2=<ip> PKG="..."      # CosmicScale's update
+make build && make deploy PS2=<ip>  # then your build over it
+```
+
+`make deploy` alone does not install an official update: it only copies what `make build` made.
+
 ## What it does and keeps
 
 For each `__linux.N` partition in the packages, on the console:
@@ -44,8 +56,8 @@ For each `__linux.N` partition in the packages, on the console:
    so a broken download changes nothing;
 3. saves the files it is about to replace in `.psbbn-update/backup.tar.gz` at the root of the
    partition and lists the files it adds in `.psbbn-update/added.txt` (one level of undo);
-4. extracts it, keeping the X/O button textures and the screen size of the settings page as they
-   were, and forgets the `.orig` files of `make deploy` for the files it replaced, so that
+4. extracts it, keeping the X/O button textures, the screen size of the settings page and the
+   lines `make deploy` added to `/opt0/bn/autostart.sh` (the USB pad module, the SSH server), and forgets the `.orig` files of `make deploy` for the files it replaced, so that
    `make rollback` does not bring back an older `bn`;
 5. syncs the disk; restart the console from the PSBBN menu (a reboot from the shell hangs it).
 

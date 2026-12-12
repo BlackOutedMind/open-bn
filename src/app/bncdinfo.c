@@ -24,11 +24,12 @@
 #include "lib/resuid.h"
 #include "bncdinfo.h"
 
-/* One line: "0" turns the lookup off, else the URL of the CDDB server (http only); an optional second line is the
-   hello of the CDDB protocol: "user host client version". */
+/* Three optional lines: the URL of the CDDB server (http only) or "0" for none; the hello of the CDDB protocol
+   ("user host client version", or only an email address); the URL of the MusicBrainz web service or "0" for none. */
 #define CDINFO_CONF_FILE "/opt0/bn/sysconf/cddb"
 #define CDINFO_CACHE_DIR "/opt0/bn/cddb"
 #define CDINFO_DEFAULT_URL "http://gnudb.gnudb.org/~cddb/cddb.cgi"
+#define CDINFO_DEFAULT_MB_URL "http://musicbrainz.org/ws/2"
 #define CDINFO_DEFAULT_HELLO "psbbn ps2 PSBBN-open-bn-MusicChannel 1.0"
 /* The client and version of the hello when the settings give only an email address. */
 #define CDINFO_CLIENT "PSBBN-open-bn-MusicChannel 1.0"
@@ -36,7 +37,7 @@
 
 #define CDINFO_MAX_TRACKS 99
 #define CDINFO_TEXT 256
-#define CDINFO_REPLY_MAX 65536
+#define CDINFO_REPLY_MAX 262144
 #define CDINFO_MAX_MATCHES 8
 
 typedef struct {
@@ -220,7 +221,7 @@ static int http_get(const char *host, int port, const char *path, const char *qu
 	fcntl(fd, F_SETFL, flags);
 
 	snprintf(req, sizeof(req),
-	    "GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: open-bn/1.0\r\nAccept: text/plain\r\n"
+	    "GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( PS2 music channel )\r\nAccept: */*\r\n"
 	    "Connection: close\r\n\r\n",
 	    path, query, host);
 	n = strlen(req);
@@ -240,7 +241,9 @@ static int http_get(const char *host, int port, const char *path, const char *qu
 	reply[len] = 0;
 
 	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
-		cdinfo_log("cdinfo: HTTP error from %s (%d bytes)", host, len);
+		reply[strcspn(reply, "\r\n")] = 0;
+		cdinfo_log("cdinfo: HTTP error from %s: %s", host, 0);
+		cdinfo_log("cdinfo: %s", reply, len);
 		return -1;
 	}
 	body = strstr(reply, "\r\n\r\n");
@@ -282,8 +285,8 @@ static int parse_url(const char *url, char *host, int hmax, int *port, char *pat
 	return 0;
 }
 
-/* Reads the configuration: returns 0 if the lookup is off. */
-static int read_conf(char *url, int umax, char *hello, int hmax)
+/* Reads the settings: the CDDB server, its hello and the MusicBrainz server; a URL "0" turns that lookup off. */
+static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, int mmax)
 {
 	FILE *f = fopen(CDINFO_CONF_FILE, "r");
 	char line[512];
@@ -291,15 +294,12 @@ static int read_conf(char *url, int umax, char *hello, int hmax)
 
 	snprintf(url, umax, "%s", CDINFO_DEFAULT_URL);
 	snprintf(hello, hmax, "%s", CDINFO_DEFAULT_HELLO);
+	snprintf(mburl, mmax, "%s", CDINFO_DEFAULT_MB_URL);
 	if (f == 0)
-		return 1;
+		return;
 	if (fgets(line, sizeof(line), f) != 0) {
 		n = strcspn(line, "\r\n");
 		line[n] = 0;
-		if (line[0] == '0') {
-			fclose(f);
-			return 0;
-		}
 		if (n > 0)
 			snprintf(url, umax, "%s", line);
 	}
@@ -314,8 +314,13 @@ static int read_conf(char *url, int umax, char *hello, int hmax)
 			snprintf(hello, hmax, "%s", line);
 		}
 	}
+	if (fgets(line, sizeof(line), f) != 0) {
+		n = strcspn(line, "\r\n");
+		line[n] = 0;
+		if (n > 0)
+			snprintf(mburl, mmax, "%s", line);
+	}
 	fclose(f);
-	return 1;
 }
 
 /* Appends the value of a KEY=value line of an xmcd entry (values longer than a line come in several lines). */
@@ -421,11 +426,9 @@ static void write_cache(const char *discid, const char *text, int len)
 }
 
 /* Looks the disc up: cache first, then "cddb query" and "cddb read" on the server. */
-static int cdinfo_lookup(CdInfoResult *r, char *reply)
+/* Looks the disc up on the CDDB server url: "cddb query", then "cddb read" of the matches until one has a title. */
+static int gnudb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const char *url, const char *hello)
 {
-	CdInfoToc toc;
-	char url[256];
-	char hello[128];
 	char host[128];
 	char path[256];
 	char query[1024];
@@ -442,19 +445,6 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	int len;
 	char *line;
 
-	if (cdinfo_read_toc(&toc) != 0)
-		return CDINFO_ERR_NODISC;
-	snprintf(r->discid, sizeof(r->discid), "%08x", cdinfo_discid(&toc));
-	r->count = toc.count;
-	for (i = 0; i < toc.count; i++)
-		r->data[i] = toc.data[i];
-	cdinfo_log("cdinfo: disc %s, %d tracks", r->discid, toc.count);
-
-	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0 && parse_xmcd(reply, r) == 0)
-		return CDINFO_FOUND;
-
-	if (!read_conf(url, sizeof(url), hello, sizeof(hello)))
-		return CDINFO_ERR_DISABLED;
 	if (parse_url(url, host, sizeof(host), &port, path, sizeof(path)) != 0) {
 		cdinfo_log("cdinfo: bad server URL %s", url, 0);
 		return CDINFO_ERR_NETWORK;
@@ -462,12 +452,12 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 
 	/* cddb query <discid> <ntrks> <off1> ... <offn> <nsecs> */
 	query[0] = 0;
-	snprintf(query, sizeof(query), "cmd=cddb+query+%s+%d", r->discid, toc.count);
-	for (i = 0; i < toc.count; i++) {
-		snprintf(num, sizeof(num), "+%d", toc.lba[i] + 150);
+	snprintf(query, sizeof(query), "cmd=cddb+query+%s+%d", r->discid, toc->count);
+	for (i = 0; i < toc->count; i++) {
+		snprintf(num, sizeof(num), "+%d", toc->lba[i] + 150);
 		strcat(query, num);
 	}
-	snprintf(num, sizeof(num), "+%d", (toc.lba[toc.count] + 150) / 75);
+	snprintf(num, sizeof(num), "+%d", (toc->lba[toc->count] + 150) / 75);
 	strcat(query, num);
 	strcat(query, "&hello=");
 	url_append(query, sizeof(query), hello);
@@ -564,6 +554,392 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 		}
 	}
 	return CDINFO_ERR_NOTFOUND;
+}
+
+/* SHA-1 of the MusicBrainz disc ID. */
+typedef struct {
+	unsigned int h[5];
+	unsigned int len;
+	unsigned char buf[64];
+	int n;
+} Sha1;
+
+static unsigned int rol(unsigned int x, int n)
+{
+	return (x << n) | (x >> (32 - n));
+}
+
+static void sha1_block(Sha1 *c)
+{
+	unsigned int w[80];
+	unsigned int a, b, d, e, f, k, t, cc;
+	int i;
+
+	for (i = 0; i < 16; i++)
+		w[i] = (c->buf[i * 4] << 24) | (c->buf[i * 4 + 1] << 16) | (c->buf[i * 4 + 2] << 8) | c->buf[i * 4 + 3];
+	for (i = 16; i < 80; i++)
+		w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+	a = c->h[0];
+	b = c->h[1];
+	cc = c->h[2];
+	d = c->h[3];
+	e = c->h[4];
+	for (i = 0; i < 80; i++) {
+		if (i < 20) {
+			f = (b & cc) | (~b & d);
+			k = 0x5A827999;
+		} else if (i < 40) {
+			f = b ^ cc ^ d;
+			k = 0x6ED9EBA1;
+		} else if (i < 60) {
+			f = (b & cc) | (b & d) | (cc & d);
+			k = 0x8F1BBCDC;
+		} else {
+			f = b ^ cc ^ d;
+			k = 0xCA62C1D6;
+		}
+		t = rol(a, 5) + f + e + k + w[i];
+		e = d;
+		d = cc;
+		cc = rol(b, 30);
+		b = a;
+		a = t;
+	}
+	c->h[0] += a;
+	c->h[1] += b;
+	c->h[2] += cc;
+	c->h[3] += d;
+	c->h[4] += e;
+	c->n = 0;
+}
+
+static void sha1_init(Sha1 *c)
+{
+	c->h[0] = 0x67452301;
+	c->h[1] = 0xEFCDAB89;
+	c->h[2] = 0x98BADCFE;
+	c->h[3] = 0x10325476;
+	c->h[4] = 0xC3D2E1F0;
+	c->len = 0;
+	c->n = 0;
+}
+
+static void sha1_add(Sha1 *c, const char *p, int n)
+{
+	while (n-- > 0) {
+		c->buf[c->n++] = *p++;
+		c->len++;
+		if (c->n == 64)
+			sha1_block(c);
+	}
+}
+
+static void sha1_end(Sha1 *c, unsigned char *out)
+{
+	unsigned int bits = c->len * 8;
+	char pad = (char)0x80;
+	char zero = 0;
+	char lenb[8];
+	int i;
+
+	sha1_add(c, &pad, 1);
+	while (c->n != 56)
+		sha1_add(c, &zero, 1);
+	for (i = 0; i < 4; i++)
+		lenb[i] = 0;
+	for (i = 0; i < 4; i++)
+		lenb[4 + i] = (char)(bits >> (24 - i * 8));
+	sha1_add(c, lenb, 8);
+	for (i = 0; i < 20; i++)
+		out[i] = (unsigned char)(c->h[i / 4] >> (24 - (i % 4) * 8));
+}
+
+/* The tracks MusicBrainz counts: all but the data tracks at the end of an enhanced CD, whose lead-out it puts
+   11400 sectors (the gap of the second session) before the data track. */
+static void mb_toc(const CdInfoToc *toc, int *last, int *leadout)
+{
+	int n = toc->count;
+
+	while (n > 1 && toc->data[n - 1])
+		n--;
+	*last = n;
+	*leadout = n < toc->count ? toc->lba[n] - 11400 + 150 : toc->lba[toc->count] + 150;
+}
+
+/* The MusicBrainz disc ID: SHA-1 of the first and last track and 100 offsets in hex, in a base64 with ._- */
+static void mb_discid(const CdInfoToc *toc, char *id)
+{
+	static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._";
+	Sha1 c;
+	unsigned char d[21];
+	char hex[16];
+	int last;
+	int leadout;
+	int i;
+	int o;
+
+	mb_toc(toc, &last, &leadout);
+	sha1_init(&c);
+	sprintf(hex, "%02X", toc->first);
+	sha1_add(&c, hex, 2);
+	sprintf(hex, "%02X", toc->first + last - 1);
+	sha1_add(&c, hex, 2);
+	for (i = 0; i < 100; i++) {
+		o = i == 0 ? leadout : i <= last ? toc->lba[i - 1] + 150 : 0;
+		sprintf(hex, "%08X", o);
+		sha1_add(&c, hex, 8);
+	}
+	sha1_end(&c, d);
+	d[20] = 0;
+	for (i = 0, o = 0; i < 21; i += 3) {
+		unsigned int v = (d[i] << 16) | ((i + 1 < 20 ? d[i + 1] : 0) << 8) | (i + 2 < 20 ? d[i + 2] : 0);
+
+		id[o++] = b64[(v >> 18) & 63];
+		id[o++] = b64[(v >> 12) & 63];
+		id[o++] = i + 1 < 20 ? b64[(v >> 6) & 63] : '-';
+		id[o++] = i + 2 < 20 ? b64[v & 63] : '-';
+	}
+	id[o] = 0;
+}
+
+/* The first "<tag" (followed by '>' or ' ') at or after p and before end, or 0. */
+static char *xml_find(char *p, char *end, const char *tag)
+{
+	int n = strlen(tag);
+
+	for (; p != 0 && p + n < end; p++) {
+		p = strchr(p, '<');
+		if (p == 0 || p + n >= end)
+			return 0;
+		if (strncmp(p + 1, tag, n) == 0 && (p[n + 1] == '>' || p[n + 1] == ' '))
+			return p;
+	}
+	return 0;
+}
+
+/* The end of the element that starts at p (its "</tag>"), or end. */
+static char *xml_close(char *p, char *end, const char *tag)
+{
+	char close[40];
+	char *q;
+
+	snprintf(close, sizeof(close), "</%s>", tag);
+	q = strstr(p, close);
+	return q == 0 || q > end ? end : q;
+}
+
+/* Appends the text of the first <tag> between p and end to dst, entities decoded; returns 0 when there is one. */
+static int xml_text(char *p, char *end, const char *tag, char *dst, int max)
+{
+	char *q = xml_find(p, end, tag);
+	char *e;
+	int len = strlen(dst);
+
+	if (q == 0)
+		return -1;
+	q = strchr(q, '>');
+	if (q == 0)
+		return -1;
+	q++;
+	e = xml_close(q, end, tag);
+	while (q < e && len < max - 1) {
+		if (*q == '&') {
+			char c = 0;
+
+			if (strncmp(q, "&amp;", 5) == 0)
+				c = '&';
+			else if (strncmp(q, "&lt;", 4) == 0)
+				c = '<';
+			else if (strncmp(q, "&gt;", 4) == 0)
+				c = '>';
+			else if (strncmp(q, "&quot;", 6) == 0)
+				c = '"';
+			else if (strncmp(q, "&apos;", 6) == 0)
+				c = '\'';
+			if (c != 0) {
+				dst[len++] = c;
+				q = strchr(q, ';') + 1;
+				continue;
+			}
+			if (q[1] == '#' && strchr(q, ';') != 0 && strchr(q, ';') < e && len < max - 4) {
+				/* a character reference, written as UTF-8 */
+				unsigned int u = q[2] == 'x' ? strtoul(q + 3, 0, 16) : strtoul(q + 2, 0, 10);
+
+				if (u < 0x80) {
+					dst[len++] = u;
+				} else if (u < 0x800) {
+					dst[len++] = 0xC0 | (u >> 6);
+					dst[len++] = 0x80 | (u & 0x3F);
+				} else {
+					dst[len++] = 0xE0 | ((u >> 12) & 0x0F);
+					dst[len++] = 0x80 | ((u >> 6) & 0x3F);
+					dst[len++] = 0x80 | (u & 0x3F);
+				}
+				q = strchr(q, ';') + 1;
+				continue;
+			}
+		}
+		if (*q != '\n' && *q != '\r')
+			dst[len++] = *q;
+		q++;
+	}
+	dst[len] = 0;
+	return 0;
+}
+
+/* Looks the disc up on the MusicBrainz web service base: by its disc ID, or by its TOC when MusicBrainz does not
+   know the ID; takes the first release, and in it the medium with the disc (or with as many tracks). Writes the
+   names as an xmcd entry into xmcd. */
+static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const char *base, char *xmcd, int xmax)
+{
+	char host[128];
+	char path[256];
+	char query[1024];
+	char num[16];
+	char id[32];
+	char artist[CDINFO_TEXT];
+	char album[CDINFO_TEXT];
+	char year[16];
+	char title[CDINFO_TEXT];
+	char *end;
+	char *rel;
+	char *rel_end;
+	char *med;
+	char *med_end;
+	char *pick = 0;
+	char *pick_end = 0;
+	char *trk;
+	int port;
+	int last;
+	int leadout;
+	int audio;
+	int len;
+	int t;
+	int i;
+
+	mb_discid(toc, id);
+	mb_toc(toc, &last, &leadout);
+	cdinfo_log("cdinfo: MusicBrainz disc id %s", id, last);
+	snprintf(query, sizeof(query), "%s/discid/%s", base, id);
+	if (parse_url(query, host, sizeof(host), &port, path, sizeof(path)) != 0) {
+		cdinfo_log("cdinfo: bad MusicBrainz URL %s", base, 0);
+		return CDINFO_ERR_NETWORK;
+	}
+	snprintf(query, sizeof(query), "toc=%d+%d+%d", toc->first, toc->first + last - 1, leadout);
+	for (i = 0; i < last; i++) {
+		snprintf(num, sizeof(num), "+%d", toc->lba[i] + 150);
+		strcat(query, num);
+	}
+	strcat(query, "&inc=artist-credits+recordings");
+	len = http_get(host, port, path, query, reply, CDINFO_REPLY_MAX);
+	if (len < 0)
+		return CDINFO_ERR_NETWORK;
+	end = reply + len;
+
+	rel = xml_find(reply, end, "release");
+	if (rel == 0) {
+		cdinfo_log("cdinfo: %s not in MusicBrainz", id, 0);
+		return CDINFO_ERR_NOTFOUND;
+	}
+	rel_end = xml_close(rel, end, "release");
+	album[0] = 0;
+	artist[0] = 0;
+	year[0] = 0;
+	xml_text(rel, rel_end, "title", album, sizeof(album));
+	if (xml_find(rel, rel_end, "artist-credit") != 0)
+		xml_text(xml_find(rel, rel_end, "artist-credit"), rel_end, "name", artist, sizeof(artist));
+	xml_text(rel, rel_end, "date", year, 5);
+	if (album[0] == 0)
+		return CDINFO_ERR_NOTFOUND;
+
+	audio = 0;
+	for (i = 0; i < toc->count; i++)
+		audio += !toc->data[i];
+	for (med = xml_find(rel, rel_end, "medium"); med != 0; med = xml_find(med_end, rel_end, "medium")) {
+		char *list;
+
+		med_end = xml_close(med, rel_end, "medium");
+		if (strstr(med, id) != 0 && strstr(med, id) < med_end) {
+			pick = med;
+			pick_end = med_end;
+			break;
+		}
+		list = xml_find(med, med_end, "track-list");
+		if (pick == 0 && list != 0 && strstr(list, "count=\"") != 0
+		    && atoi(strstr(list, "count=\"") + 7) == audio) {
+			pick = med;
+			pick_end = med_end;
+		}
+	}
+	if (pick == 0) {
+		pick = xml_find(rel, rel_end, "medium");
+		pick_end = pick != 0 ? xml_close(pick, rel_end, "medium") : 0;
+	}
+
+	len = snprintf(xmcd, xmax, "DTITLE=%s / %s\nDYEAR=%s\n", artist[0] ? artist : album, album, year);
+	/* the tracks of the medium go to the audio tracks of the TOC, in order */
+	t = 0;
+	for (trk = pick ? xml_find(pick, pick_end, "track") : 0; trk != 0 && len < xmax - 1;
+	    trk = xml_find(trk + 1, pick_end, "track")) {
+		char *trk_end = xml_close(trk, pick_end, "track");
+
+		while (t < toc->count && toc->data[t])
+			t++;
+		if (t >= toc->count)
+			break;
+		title[0] = 0;
+		xml_text(trk, trk_end, "title", title, sizeof(title));
+		len += snprintf(xmcd + len, xmax - len, "TTITLE%d=%s\n", t, title);
+		t++;
+	}
+	return CDINFO_FOUND;
+}
+
+/* Looks the disc up: cache first, then MusicBrainz, then the CDDB server. */
+static int cdinfo_lookup(CdInfoResult *r, char *reply)
+{
+	CdInfoToc toc;
+	char url[256];
+	char hello[128];
+	char mburl[256];
+	char *xmcd;
+	int state = CDINFO_ERR_DISABLED;
+	int s;
+	int i;
+
+	if (cdinfo_read_toc(&toc) != 0)
+		return CDINFO_ERR_NODISC;
+	snprintf(r->discid, sizeof(r->discid), "%08x", cdinfo_discid(&toc));
+	r->count = toc.count;
+	for (i = 0; i < toc.count; i++)
+		r->data[i] = toc.data[i];
+	cdinfo_log("cdinfo: disc %s, %d tracks", r->discid, toc.count);
+
+	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0 && parse_xmcd(reply, r) == 0)
+		return CDINFO_FOUND;
+
+	read_conf(url, sizeof(url), hello, sizeof(hello), mburl, sizeof(mburl));
+	if (mburl[0] != '0') {
+		xmcd = (char *)malloc(CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024);
+		if (xmcd != 0) {
+			state = mb_lookup(&toc, r, reply, mburl, xmcd, CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024);
+			if (state == CDINFO_FOUND) {
+				write_cache(r->discid, xmcd, strlen(xmcd));
+				if (parse_xmcd(xmcd, r) != 0)
+					state = CDINFO_ERR_NOTFOUND;
+			}
+			free(xmcd);
+		}
+		if (state == CDINFO_FOUND)
+			return state;
+	}
+	if (url[0] != '0') {
+		s = gnudb_lookup(&toc, r, reply, url, hello);
+		/* not found anywhere beats a network error */
+		if (s == CDINFO_FOUND || state == CDINFO_ERR_DISABLED || state == CDINFO_ERR_NETWORK)
+			state = s;
+	}
+	return state;
 }
 
 /* bn runs as an ordinary user, which cannot read /opt0/bn/sysconf or write /opt0/bn: the thread takes root for the

@@ -11,8 +11,10 @@ hand.
 - `bn` reads the TOC of the disc with the cdrom ioctls of `/dev/ps2cdvd` (the player library does not
   give the track offsets), and computes the freedb/CDDB disc ID from it.
 - A thread of its own (the page never waits for the network) looks for `/opt0/bn/cddb/<disc id>`,
-  and if there is none asks the server: `cddb query`, then `cddb read` of the first match, over
-  plain HTTP with protocol level 6 (UTF-8). The entry is saved in `/opt0/bn/cddb/<disc id>`, so a
+  and if there is none asks MusicBrainz (`/ws/2/discid/<MusicBrainz disc id>?toc=...`, which also
+  finds releases by their TOC; the first release, and in it the medium with the disc), then the CDDB
+  server: `cddb query`, then `cddb read` of the matches, over plain HTTP with protocol level 6
+  (UTF-8). MusicBrainz needs no account; gnudb.org only answers registered programs. The entry is saved in `/opt0/bn/cddb/<disc id>`, so a
   disc seen once is named again without the network.
 - The scripts use three natives (`src/bnx/include/cdinfo.inc`): `cdinfoLookup()`, `cdinfoState()`
   and `cdinfoGet(field, index, value[], maxlength)`. `music/music_player` starts a lookup once it has
@@ -25,11 +27,12 @@ A disc the server does not know keeps the default names, as before.
 
 ## Settings
 
-`/opt0/bn/sysconf/cddb`, optional, two lines:
+`/opt0/bn/sysconf/cddb`, optional, three lines:
 
 ```
 http://gnudb.gnudb.org/~cddb/cddb.cgi
 you@example.com
+http://musicbrainz.org/ws/2
 ```
 
 1. The URL of the CDDB server (`http://host[:port]/path`, no HTTPS). `0` turns the lookup off.
@@ -41,6 +44,7 @@ you@example.com
    ([gnudb.org/howtognudb.php](https://gnudb.org/howtognudb.php)). `bn` sends
    `you example.com PSBBN-open-bn-MusicChannel 1.0`. A line with spaces is sent as the whole `hello`
    (user, host, client, version) instead.
+3. The MusicBrainz web service (plain HTTP), or `0` to skip it. Default: above.
 
 To set it from a shell on the console (`make ssh`, or telnet):
 

@@ -341,7 +341,7 @@ static int parse_xmcd(char *text, CdInfoResult *r)
 	for (i = 0; i < CDINFO_MAX_TRACKS; i++)
 		r->track[i][0] = 0;
 
-	for (line = text; line && *line; line = next) {
+	for (line = text; line != 0; line = next) {
 		next = strchr(line, '\n');
 		if (next != 0)
 			*next++ = 0;
@@ -471,8 +471,10 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	} else if (code == 210 || code == 211) {
 		/* a list of "categ discid title" lines ended by "."; the first match is taken */
 		line = strchr(reply, '\n');
-		if (line == 0 || sscanf(line + 1, "%31s %15s", categ, discid) != 2 || categ[0] == '.')
+		if (line == 0 || sscanf(line + 1, "%31s %15s", categ, discid) != 2 || categ[0] == '.') {
+			cdinfo_log("cdinfo: %s: empty list of matches", r->discid, code);
 			return CDINFO_ERR_NOTFOUND;
+		}
 	} else if (code == 202) {
 		cdinfo_log("cdinfo: %s not in the database", r->discid, 0);
 		return CDINFO_ERR_NOTFOUND;
@@ -483,6 +485,7 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	}
 
 	snprintf(query, sizeof(query), "cmd=cddb+read+%s+%s&hello=", categ, discid);
+	cdinfo_log("cdinfo: reading %s (query %d)", query + 14, code);
 	url_append(query, sizeof(query), hello);
 	strcat(query, "&proto=6");
 	len = http_get(host, port, path, query, reply, CDINFO_REPLY_MAX);
@@ -509,8 +512,10 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	}
 	line[len] = 0;
 	write_cache(r->discid, line, len);
-	if (parse_xmcd(line, r) != 0)
+	if (parse_xmcd(line, r) != 0) {
+		cdinfo_log("cdinfo: %s: entry without DTITLE", r->discid, len);
 		return CDINFO_ERR_NOTFOUND;
+	}
 	return CDINFO_FOUND;
 }
 

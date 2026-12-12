@@ -5,10 +5,10 @@
 #                          README.md); T=<target> builds only bn, one module or the scripts (script)
 #   make compare REF=main  compare the objects with those built from another commit
 #   make test PS2=<ip>     build the tests and run them on the PS2 at <ip> (docs/testing.md)
-#   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> and restart it; P="bn top ..."
+#   make deploy PS2=<ip>   build, then install the build on the PS2 at <ip> (restart it from its menu); P="bn top ..."
 #                          installs only those parts (docs/building.md)
 #   make kmod              build the kernel module kernel/usbpad into build/kmod/usbpad.o (USB pads)
-#   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced, and restart it
+#   make rollback PS2=<ip> put back on the PS2 at <ip> what the first deploy replaced
 #   make update PS2=<ip> PKG="<file.tar.gz> ..."
 #                          install PSBBN update packages (Definitive Patch, language pack, channels)
 #                          on the PS2 at <ip> over the network, without taking the drive out
@@ -55,11 +55,11 @@ kmod:
 
 # Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
 # time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, usbpad, a module).
-# NOREBOOT=1 leaves the console running: the new files run from its next start.
+# The new files run from the console's next start, from its menu: a reboot from the shell hangs PSBBN.
 deploy: build need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) $(P) $(if $(NOREBOOT),--no-reboot)
 
-# Put back what the first deploy replaced (the .orig files and the page XMLs), and restart the console.
+# Put back what the first deploy replaced (the .orig files and the page XMLs); restart from the menu.
 rollback: need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) --rollback $(if $(NOREBOOT),--no-reboot)
 
@@ -69,7 +69,7 @@ update: need-ps2
 	@[ -n "$(PKG)" ] || { echo "error: PKG=<update package> missing (see docs/updating.md)" >&2; exit 2; }
 	@.venv/bin/python tools/update_ps2.py $(PS2) $(PKG) $(ARGS) $(if $(NOREBOOT),--no-reboot)
 
-# Put back what the last make update replaced, and restart the console.
+# Put back what the last make update replaced; restart the console from its menu.
 update-rollback: need-ps2
 	@.venv/bin/python tools/update_ps2.py $(PS2) --rollback $(ARGS) $(if $(NOREBOOT),--no-reboot)
 

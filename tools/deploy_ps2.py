@@ -18,7 +18,9 @@ every part that was built is installed, except ssh, installed only when named (`
    - each file is downloaded next to its place and moved over it, so a failed download leaves the
      installed one alone, and the running bn is never written to;
    - the scripts are unpacked and the XMLs made to name the .amx files;
-3. the console restarts (--no-reboot: it does not, and the new bn runs from the next start).
+3. nothing restarts: restart the console from the PSBBN menu (or power it off and on) to run the
+   new files. /sbin/reboot from a shell leaves PSBBN on a black screen; --no-reboot is accepted
+   and changes nothing.
 
 ssh (build/ssh/, tools/build_ssh.py) installs the SSH server in /opt0/ssh/: dropbearmulti and
 tools/ssh/sshd.sh, adds `sh /opt0/ssh/sshd.sh` to /opt0/bn/autostart.sh (which bn runs when it
@@ -28,8 +30,7 @@ usbpad installs the USB pad module as /opt0/bn/usbpad.o, adds a line that insmod
 /opt0/bn/autostart.sh, and loads it now if it is not loaded.
 
 --rollback puts back the XMLs, takes the usbpad line out of autostart.sh, then every <file>.orig, removes the files listed in
-deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start), and
-restarts. The .orig files stay, so a later deploy still keeps the originals.
+deploy-added.txt (dropbearmulti and sshd.sh among them: SSH stops working from the next start). The .orig files stay, so a later deploy still keeps the originals.
 Only the .orig files of an earlier deploy are taken as originals: never copy a build over them.
 """
 import asyncio
@@ -201,14 +202,12 @@ async def main_async(host, parts, rollback, reboot):
         if rc:
             sys.exit(f'error: {"rollback" if rollback else "deploy"} stopped on the console ({rc}); '
                      'what was done before the error stays, run it again or make rollback')
-        if reboot:
-            await s.run('sync')
-            # in the background, so that the session can end before the console goes down
-            s.writer.write(b'(sleep 2; reboot) >/dev/null 2>&1 &\r\n')
-            await asyncio.sleep(1)
-            print('restart    the console is restarting')
-        else:
-            print('restart    skipped (--no-reboot): the new files run from the next start')
+        # No reboot from here: /sbin/reboot from a shell leaves the PS2 on a black screen. PSBBN
+        # restarts by loading a program through /dev/akmem first and then calling /sbin/reboot
+        # (bn_do_reboot, src/app/bnexec.cpp), which its menu does.
+        await s.run('sync')
+        print('restart    not done: restart the console from the PSBBN menu, or power it off and on')
+        print('           (a reboot from the shell leaves PSBBN on a black screen)')
     finally:
         try:
             s.writer.write(b'exit\r\n')
@@ -237,7 +236,7 @@ def main():
         if not parts:
             sys.exit('error: nothing built: run make build')
     try:
-        return asyncio.run(main_async(host, parts, rollback, '--no-reboot' not in sys.argv))
+        return asyncio.run(main_async(host, parts, rollback, False))
     except (OSError, asyncio.IncompleteReadError) + _ps2.TIMEOUTS as e:
         sys.exit(f'error: {host}: {e}')
 

@@ -87,8 +87,8 @@ The patch:
 
 ## Removing it
 
-`make rollback` removes `dropbearmulti` and `sshd.sh` with the rest of what deploys added (and
-restarts the console). By hand, over telnet:
+`make rollback` removes `dropbearmulti` and `sshd.sh` with the rest of what deploys added (from the
+next restart). By hand, over telnet:
 
 ```sh
 kill `cat /var/run/dropbear.pid`; rm -r /opt0/ssh; rm /opt0/bn/autostart.sh

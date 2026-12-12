@@ -29,7 +29,7 @@ make update-rollback PS2=192.168.1.50       # put back what the last update repl
 ```
 
 `PKG` lists the packages in the order to apply them: the patch, then the language pack, then the
-channels, as the installer does. `NOREBOOT=1` leaves the console running. `ARGS` passes other
+channels, as the installer does. `ARGS` passes other
 options of `tools/update_ps2.py`: `--user-data` also writes `__linux.7` (shortcuts, settings) and
 `__linux.8` (music), which an update leaves alone by default, as the installer does; `--map
 4=/opt0` names a mount point by hand.
@@ -47,7 +47,7 @@ For each `__linux.N` partition in the packages, on the console:
 4. extracts it, keeping the X/O button textures and the screen size of the settings page as they
    were, and forgets the `.orig` files of `make deploy` for the files it replaced, so that
    `make rollback` does not bring back an older `bn`;
-5. syncs and restarts the console.
+5. syncs the disk; restart the console from the PSBBN menu (a reboot from the shell hangs it).
 
 ## Limits
 

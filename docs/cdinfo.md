@@ -46,6 +46,8 @@ http://musicbrainz.org/ws/2
    `you example.com PSBBN-open-bn-MusicChannel 1.0`. A line with spaces is sent as the whole `hello`
    (user, host, client, version) instead.
 3. The MusicBrainz web service, or `0` to skip it. Default: above.
+   MusicBrainz asks clients to identify themselves: with an email address here, `bn` also sends it in
+   its User-Agent (`PSBBN-open-bn-MusicChannel/1.0 ( you@example.com )`).
 4. An HTTP proxy, `host:port`, or `0` / nothing for none. `bn` has no TLS of its own, so an `https://`
    URL on lines 1 or 3 works only through a proxy that fetches it over TLS: `bn` sends it the request
    with the whole URL (`GET https://musicbrainz.org:443/ws/2/... HTTP/1.0`), as to any HTTP proxy.

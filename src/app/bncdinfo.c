@@ -66,6 +66,7 @@ static int s_running = 0;
 static int s_again = 0; /* a lookup was asked for while one ran: run it once more */
 static CdInfoResult s_result;
 static CdInfoResult s_work; /* filled by the thread, copied into s_result when found */
+static char s_contact[128]; /* the email address of the settings, for the User-Agent MusicBrainz asks for */
 static char s_proxy[128]; /* "host:port" of an HTTP proxy, or "": the only way to an https URL */
 
 static void cdinfo_log(const char *fmt, const char *a, int n)
@@ -247,9 +248,9 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	fcntl(fd, F_SETFL, flags);
 
 	snprintf(req, sizeof(req),
-	    "GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( PS2 music channel )\r\nAccept: */*\r\n"
+	    "GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\nAccept: */*\r\n"
 	    "Connection: close\r\n\r\n",
-	    target, query, host);
+	    target, query, host, s_contact[0] ? s_contact : "PS2 music channel");
 	n = strlen(req);
 	if (write(fd, req, n) != n) {
 		close(fd);
@@ -329,6 +330,7 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 	snprintf(hello, hmax, "%s", CDINFO_DEFAULT_HELLO);
 	snprintf(mburl, mmax, "%s", CDINFO_DEFAULT_MB_URL);
 	s_proxy[0] = 0;
+	s_contact[0] = 0;
 	if (f == 0)
 		return;
 	if (fgets(line, sizeof(line), f) != 0) {
@@ -341,6 +343,7 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 		n = strcspn(line, "\r\n");
 		line[n] = 0;
 		if (n > 0 && strchr(line, ' ') == 0 && strchr(line, '@') != 0) {
+			snprintf(s_contact, sizeof(s_contact), "%s", line);
 			/* an email address: user@host becomes "user host <client> <version>" */
 			*strchr(line, '@') = ' ';
 			snprintf(hello, hmax, "%s %s", line, CDINFO_CLIENT);

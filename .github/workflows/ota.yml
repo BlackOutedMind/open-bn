@@ -14,6 +14,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ['docs/**', '**.md', 'tests/**', 'LICENSE']
+  pull_request:  # build only, to check a change before it reaches main; nothing is published
+    paths-ignore: ['docs/**', '**.md', 'tests/**', 'LICENSE']
   workflow_dispatch:
     inputs:
       notes:
@@ -24,7 +26,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: ota-release
+  group: ota-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: true
 
 jobs:
@@ -85,7 +87,12 @@ jobs:
       - name: Drop the downloads the cache does not need
         run: rm -f docker/kit/tmp/*.iso build/dl/psbbn-definitive-patch-*.tar.gz
 
+      - name: Pack (pull request, not published)
+        if: github.event_name == 'pull_request'
+        run: python3 tools/ota.py release
+
       - name: Pack and publish to the branch ota
+        if: github.event_name != 'pull_request'
         env:
           NOTES: ${{ github.event.inputs.notes }}
           TOKEN: ${{ github.token }}

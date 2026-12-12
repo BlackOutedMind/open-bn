@@ -24,3 +24,9 @@
 #define DROPBEAR_SVR_PASSWORD_AUTH 1
 #define DROPBEAR_SVR_PUBKEY_AUTH 1
 
+
+/* No elliptic curves of libtomcrypt on the console: dropbearkey -t ecdsa writes a key dropbear
+   cannot load, and dropbear then crashes (SIGSEGV) at start. ed25519 (host key) and curve25519
+   (key exchange) have their own code and stay, with diffie-hellman-group14 for old clients. */
+#define DROPBEAR_ECDSA 0
+#define DROPBEAR_ECDH 0

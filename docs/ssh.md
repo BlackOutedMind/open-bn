@@ -11,7 +11,7 @@ make ssh PS2=<console address>        # build, install in /opt0/ssh/, start
 ssh root@<console address>            # the password is root's, the one of telnet
 ```
 
-The first start makes the host keys (ed25519 and ecdsa), which takes a few seconds on the EE;
+The first start makes the host key (ed25519), which takes a moment on the EE;
 `make ssh` prints their fingerprints, to compare with what `ssh` shows the first time.
 
 ## What goes where
@@ -41,8 +41,8 @@ hand over telnet: `sh /opt0/ssh/sshd.sh`.
 - **Copying files**: there is no SFTP server, so use the old scp protocol: `scp -O file
   root@<ps2>:/opt0/`. `sftp` and a plain `scp` (OpenSSH 9 and later use SFTP) do not work.
 - **Port**: 22. `SSH_PORT=2222 sh /opt0/ssh/sshd.sh` starts it on another one.
-- Key exchange: curve25519-sha256, ecdh-sha2-nistp256/384/521, diffie-hellman-group14-sha256;
-  ciphers chacha20-poly1305, aes128/256-ctr; host keys ed25519, ecdsa. Any OpenSSH of the last
+- Key exchange: curve25519-sha256, diffie-hellman-group14-sha256;
+  ciphers chacha20-poly1305, aes128/256-ctr; host key ed25519 (ECDSA and the ecdh-sha2-nistp exchanges are off: their keys crashed dropbear on the console). Any OpenSSH of the last
   ten years connects without options. A login takes a second or two: the EE is slow at the key
   exchange.
 
@@ -61,7 +61,7 @@ If it does not start or a login fails, run it in the foreground with its message
 
 ```sh
 kill `cat /var/run/dropbear.pid`
-/opt0/ssh/dropbear -F -E -r /opt0/ssh/dropbear_ed25519_host_key -r /opt0/ssh/dropbear_ecdsa_host_key -D /opt0/ssh -p 22
+/opt0/ssh/dropbear -F -E -r /opt0/ssh/dropbear_ed25519_host_key -D /opt0/ssh -p 22
 ```
 
 and `ssh -v root@<ps2>` from the PC.

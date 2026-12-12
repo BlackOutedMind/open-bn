@@ -75,8 +75,17 @@ int DNAS2SysupManager::LoadSysupDef()
 		r = -1004;
 	} else {
 		SysupDefHeader hdr;
+		char ustar[6];
 		if (scepfsRead(fd, &hdr, sizeof(hdr)) != (int)sizeof(hdr)) {
 			r = -1004;
+		} else if (scepfsLseek(fd, 257, 0) == 257 && scepfsRead(fd, ustar, 5) == 5 &&
+		    strncmp(ustar, "ustar", 5) == 0) {
+			/* open-bn: a tar archive is an open-bn update (DNAS2Sysupdater::SysupTar) */
+			scepfsClose(fd);
+			m_status.step = 0;
+			m_status.total_steps = 2;
+			addSysupCommand(SYSUP_CMD_TAR, 0);
+			return 0;
 		} else if (strncmp(hdr.magic, "SceBNSysupDef", 13) != 0) {
 			r = -1005;
 		} else if (strncmp(hdr.version, "1.0", 3) != 0) {
@@ -217,6 +226,11 @@ int DNAS2SysupManager::startSysupdate()
 			break;
 		case 1005:
 			sawNoop = true;
+			break;
+		case SYSUP_CMD_TAR:
+			r = updater->SysupTar(m_defPath);
+			if (r < 0)
+				goto fail;
 			break;
 		}
 	}

@@ -43,9 +43,13 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # tools/test_ps2.py by its path, for the telnet session (login, Session.run)
+# (not needed to write the scripts alone: tools/ota.py imports this module without telnetlib3)
 _spec = importlib.util.spec_from_file_location('open_bn_test_ps2', os.path.join(ROOT, 'tools', 'test_ps2.py'))
 _ps2 = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_ps2)
+try:
+    _spec.loader.exec_module(_ps2)
+except ImportError:
+    _ps2 = None
 
 BUILD = 'build'
 SCRIPT = 'deploy/run.sh'  # under BUILD, written by this program, served with the rest
@@ -61,9 +65,14 @@ keep() {
   elif [ -e "$1" ]; then [ -e "$1.orig" ] || cp -p "$1" "$1.orig"
   else echo "$1" >> $A; fi
 }
+# fetch FILE DEST: FILE of the build, from the HTTP server $U, or from the directory $O where the
+# system update unpacked it (tools/ota.py)
+fetch() {
+  if [ -n "$O" ]; then cp "$O/$1" "$2"; else wget -q -O "$2" "$U/$1"; fi
+}
 get() {
   keep "$2"
-  wget -q -O "$2.new" "$U/$1"
+  fetch "$1" "$2.new"
   chmod $3 "$2.new"
   mv "$2.new" "$2"
   echo "deploy     $2"
@@ -100,7 +109,7 @@ grep -q "^usbpad " /proc/modules || insmod $B/usbpad.o || echo "warning: insmod 
 SCRIPTS = r'''cd $B/script
 X=../script-xml.orig.tar.gz
 [ -e $X ] || find . -name '*.xml' | tar czf $X -T -
-wget -q -O /tmp/script.tar.gz "$U/script.tar.gz"
+fetch script.tar.gz /tmp/script.tar.gz
 tar xzf /tmp/script.tar.gz
 rm /tmp/script.tar.gz
 find . -name '*.xml' | xargs perl -pi -e 's{(<SCRIPT\b[^>]*\bsrc=")([^"]+?)(?:\.amx)?"}{$1$2.amx"}g'
@@ -115,7 +124,7 @@ if [ -e $B/script-xml.orig.tar.gz ]; then
   cd $B/script && tar xzf ../script-xml.orig.tar.gz && cd /
   echo "rollback   $B/script XMLs"
 fi
-for f in $B/bn $B/modules/*.so; do
+for f in $B/bn $B/modules/*.so $B/sysconf/bnversion.dat; do
   [ -e "$f.orig" ] || continue
   cp -p "$f.orig" "$f.new" && mv "$f.new" "$f"
   echo "rollback   $f"

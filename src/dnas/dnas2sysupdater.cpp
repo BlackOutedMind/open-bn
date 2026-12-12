@@ -332,3 +332,65 @@ int DNAS2Sysupdater::removeFileOnBNTmp(unsigned int len, char *name)
 		return -1004;
 	return 0;
 }
+
+/*
+ * open-bn: SysupTar installs an update that is a tar archive (docs/ota.md).
+ * The archive (path, on the contents partition) is copied to /bntmp/ota.tar
+ * and unpacked in /bntmp/ota/, whose run.sh does the install as root with
+ * O=/bntmp/ota; what it prints goes to /tmp/ota.log. Returns 0, -1004 when
+ * the archive cannot be copied, -1007 when the install fails.
+ */
+#define OTA_TAR "/bntmp/ota.tar"
+#define OTA_RUN \
+	"rm -rf /bntmp/ota && mkdir -p /bntmp/ota && tar xf " OTA_TAR " -C /bntmp/ota && rm -f " OTA_TAR \
+	" && O=/bntmp/ota sh /bntmp/ota/run.sh; R=$?; rm -rf /bntmp/ota " OTA_TAR "; exit $R"
+
+int DNAS2Sysupdater::SysupTar(const char *path)
+{
+	static char buf[32768];
+	int fd = scepfsOpen((char *)path, 1);
+	int out = -1;
+	int status;
+	long size;
+
+	if (fd < 0)
+		return -1004;
+	size = scepfsLseek(fd, 0, 2);
+	out = creat(OTA_TAR, 0600);
+	if (size <= 0 || out < 0 || scepfsLseek(fd, 0, 0) != 0)
+		goto err;
+	while (size > 0) {
+		int n = size < (long)sizeof(buf) ? (int)size : (int)sizeof(buf);
+		if (scepfsRead(fd, buf, n) != n || write(out, buf, n) != n)
+			goto err;
+		size -= n;
+	}
+	scepfsClose(fd);
+	close(out);
+	m_manager->CountUpStep();
+
+	{
+		int pid = fork();
+		if (pid < 0)
+			return -1001;
+		if (pid == 0) {
+			int log = open("/tmp/ota.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+			if (log >= 0) {
+				dup2(log, 1);
+				dup2(log, 2);
+			}
+			execl("/bin/sh", "sh", "-c", OTA_RUN, (char *)0);
+			exit(127);
+		}
+		if (wait4(pid, &status, 0, 0) <= 0 || (status & 0x7f) != 0 || (status & 0xff00) != 0)
+			return -1007;
+	}
+	m_manager->CountUpStep();
+	return 0;
+err:
+	scepfsClose(fd);
+	if (out >= 0)
+		close(out);
+	unlink(OTA_TAR);
+	return -1004;
+}

@@ -18,4 +18,10 @@ struct sysupCommandList {
 	/* 0x08 */ sysupCommandList *next;
 }; /* size = 0x0C */
 
+/*
+ * open-bn: an update that is a tar archive rather than a SceBNSysupDef
+ * (docs/ota.md); the node has no data.
+ */
+#define SYSUP_CMD_TAR 1006
+
 #endif

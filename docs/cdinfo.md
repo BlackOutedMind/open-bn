@@ -27,12 +27,13 @@ A disc the server does not know keeps the default names, as before.
 
 ## Settings
 
-`/opt0/bn/sysconf/cddb`, optional, three lines:
+`/opt0/bn/sysconf/cddb`, optional, four lines:
 
 ```
 http://gnudb.gnudb.org/~cddb/cddb.cgi
 you@example.com
 http://musicbrainz.org/ws/2
+192.168.1.10:3128
 ```
 
 1. The URL of the CDDB server (`http://host[:port]/path`, no HTTPS). `0` turns the lookup off.
@@ -44,7 +45,12 @@ http://musicbrainz.org/ws/2
    ([gnudb.org/howtognudb.php](https://gnudb.org/howtognudb.php)). `bn` sends
    `you example.com PSBBN-open-bn-MusicChannel 1.0`. A line with spaces is sent as the whole `hello`
    (user, host, client, version) instead.
-3. The MusicBrainz web service (plain HTTP), or `0` to skip it. Default: above.
+3. The MusicBrainz web service, or `0` to skip it. Default: above.
+4. An HTTP proxy, `host:port`, or `0` / nothing for none. `bn` has no TLS of its own, so an `https://`
+   URL on lines 1 or 3 works only through a proxy that fetches it over TLS: `bn` sends it the request
+   with the whole URL (`GET https://musicbrainz.org:443/ws/2/... HTTP/1.0`), as to any HTTP proxy.
+   Squid does this, for example the oldssl-proxy container (port 3128). With a proxy, plain `http://`
+   URLs go through it too.
 
 To set it from a shell on the console (`make ssh`, or telnet):
 

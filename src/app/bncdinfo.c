@@ -24,8 +24,9 @@
 #include "lib/resuid.h"
 #include "bncdinfo.h"
 
-/* Three optional lines: the URL of the CDDB server (http only) or "0" for none; the hello of the CDDB protocol
-   ("user host client version", or only an email address); the URL of the MusicBrainz web service or "0" for none. */
+/* Four optional lines: the URL of the CDDB server or "0" for none; the hello of the CDDB protocol ("user host client
+   version", or only an email address); the URL of the MusicBrainz web service or "0" for none; "host:port" of an
+   HTTP proxy (which bn needs for an https URL) or "0" for none. */
 #define CDINFO_CONF_FILE "/opt0/bn/sysconf/cddb"
 #define CDINFO_CACHE_DIR "/opt0/bn/cddb"
 #define CDINFO_DEFAULT_URL "http://gnudb.gnudb.org/~cddb/cddb.cgi"
@@ -65,6 +66,7 @@ static int s_running = 0;
 static int s_again = 0; /* a lookup was asked for while one ran: run it once more */
 static CdInfoResult s_result;
 static CdInfoResult s_work; /* filled by the thread, copied into s_result when found */
+static char s_proxy[128]; /* "host:port" of an HTTP proxy, or "": the only way to an https URL */
 
 static void cdinfo_log(const char *fmt, const char *a, int n)
 {
@@ -178,9 +180,14 @@ static int wait_fd(int fd, int write, int sec)
 	return select(fd + 1, write ? 0 : &set, write ? &set : 0, 0, &tv);
 }
 
-/* GETs http://host:port/path?query into reply (NUL-terminated body); returns the body length, or -1. */
-static int http_get(const char *host, int port, const char *path, const char *query, char *reply, int max)
+/* GETs http[s]://host:port/path?query into reply (NUL-terminated body), through the proxy if there is one (the
+   proxy speaks TLS to an https server); returns the body length, or -1. */
+static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
 {
+	char target[1024];
+	char proxy[128];
+	const char *chost = host;
+	int cport = port;
 	struct hostent hent;
 	struct hostent *hp = 0;
 	char hbuf[2048];
@@ -193,13 +200,32 @@ static int http_get(const char *host, int port, const char *path, const char *qu
 	int flags;
 	char *body;
 
-	if (gethostbyname_r(host, &hent, hbuf, sizeof(hbuf), &hp, &herr) != 0 || hp == 0) {
-		cdinfo_log("cdinfo: cannot resolve %s (%d)", host, herr);
+	if (s_proxy[0] != 0) {
+		char *colon;
+
+		snprintf(proxy, sizeof(proxy), "%s", s_proxy);
+		colon = strchr(proxy, ':');
+		cport = 3128;
+		if (colon != 0) {
+			*colon = 0;
+			cport = atoi(colon + 1);
+		}
+		chost = proxy;
+		snprintf(target, sizeof(target), "%s://%s:%d%s", https ? "https" : "http", host, port, path);
+	} else if (https) {
+		cdinfo_log("cdinfo: %s needs https: set a proxy in the settings", host, 0);
+		return -1;
+	} else {
+		snprintf(target, sizeof(target), "%s", path);
+	}
+
+	if (gethostbyname_r(chost, &hent, hbuf, sizeof(hbuf), &hp, &herr) != 0 || hp == 0) {
+		cdinfo_log("cdinfo: cannot resolve %s (%d)", chost, herr);
 		return -1;
 	}
 	memset(&sa, 0, sizeof(sa));
 	sa.sin_family = AF_INET;
-	sa.sin_port = htons(port);
+	sa.sin_port = htons(cport);
 	memcpy(&sa.sin_addr, hp->h_addr_list[0], sizeof(sa.sin_addr));
 
 	fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -213,7 +239,7 @@ static int http_get(const char *host, int port, const char *path, const char *qu
 
 		if (errno != EINPROGRESS || wait_fd(fd, 1, 10) <= 0
 		    || getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0) {
-			cdinfo_log("cdinfo: cannot connect to %s:%d", host, port);
+			cdinfo_log("cdinfo: cannot connect to %s:%d", chost, cport);
 			close(fd);
 			return -1;
 		}
@@ -223,7 +249,7 @@ static int http_get(const char *host, int port, const char *path, const char *qu
 	snprintf(req, sizeof(req),
 	    "GET %s?%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( PS2 music channel )\r\nAccept: */*\r\n"
 	    "Connection: close\r\n\r\n",
-	    path, query, host);
+	    target, query, host);
 	n = strlen(req);
 	if (write(fd, req, n) != n) {
 		close(fd);
@@ -255,17 +281,23 @@ static int http_get(const char *host, int port, const char *path, const char *qu
 	return len;
 }
 
-/* Splits http://host[:port]/path; returns 0 on success. */
-static int parse_url(const char *url, char *host, int hmax, int *port, char *path, int pmax)
+/* Splits http[s]://host[:port]/path; returns 0 on success. */
+static int parse_url(const char *url, int *https, char *host, int hmax, int *port, char *path, int pmax)
 {
 	const char *p;
 	const char *slash;
 	const char *colon;
 	int n;
 
-	if (strncmp(url, "http://", 7) != 0)
+	if (strncmp(url, "http://", 7) == 0) {
+		*https = 0;
+		p = url + 7;
+	} else if (strncmp(url, "https://", 8) == 0) {
+		*https = 1;
+		p = url + 8;
+	} else {
 		return -1;
-	p = url + 7;
+	}
 	slash = strchr(p, '/');
 	if (slash == 0)
 		slash = p + strlen(p);
@@ -275,7 +307,7 @@ static int parse_url(const char *url, char *host, int hmax, int *port, char *pat
 		*port = atoi(colon + 1);
 	} else {
 		n = slash - p;
-		*port = 80;
+		*port = *https ? 443 : 80;
 	}
 	if (n <= 0 || n >= hmax)
 		return -1;
@@ -285,7 +317,8 @@ static int parse_url(const char *url, char *host, int hmax, int *port, char *pat
 	return 0;
 }
 
-/* Reads the settings: the CDDB server, its hello and the MusicBrainz server; a URL "0" turns that lookup off. */
+/* Reads the settings: the CDDB server, its hello, the MusicBrainz server and the proxy; a URL "0" turns that lookup
+   off. */
 static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, int mmax)
 {
 	FILE *f = fopen(CDINFO_CONF_FILE, "r");
@@ -295,6 +328,7 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 	snprintf(url, umax, "%s", CDINFO_DEFAULT_URL);
 	snprintf(hello, hmax, "%s", CDINFO_DEFAULT_HELLO);
 	snprintf(mburl, mmax, "%s", CDINFO_DEFAULT_MB_URL);
+	s_proxy[0] = 0;
 	if (f == 0)
 		return;
 	if (fgets(line, sizeof(line), f) != 0) {
@@ -319,6 +353,12 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 		line[n] = 0;
 		if (n > 0)
 			snprintf(mburl, mmax, "%s", line);
+	}
+	if (fgets(line, sizeof(line), f) != 0) {
+		n = strcspn(line, "\r\n");
+		line[n] = 0;
+		if (line[0] != '0')
+			snprintf(s_proxy, sizeof(s_proxy), "%s", line);
 	}
 	fclose(f);
 }
@@ -440,12 +480,13 @@ static int gnudb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, cons
 	int pass;
 	int m;
 	int port;
+	int https;
 	int code;
 	int i;
 	int len;
 	char *line;
 
-	if (parse_url(url, host, sizeof(host), &port, path, sizeof(path)) != 0) {
+	if (parse_url(url, &https, host, sizeof(host), &port, path, sizeof(path)) != 0) {
 		cdinfo_log("cdinfo: bad server URL %s", url, 0);
 		return CDINFO_ERR_NETWORK;
 	}
@@ -463,7 +504,7 @@ static int gnudb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, cons
 	url_append(query, sizeof(query), hello);
 	strcat(query, "&proto=6");
 
-	if (http_get(host, port, path, query, reply, CDINFO_REPLY_MAX) < 0)
+	if (http_get(https, host, port, path, query, reply, CDINFO_REPLY_MAX) < 0)
 		return CDINFO_ERR_NETWORK;
 	code = atoi(reply);
 	nmatch = 0;
@@ -517,7 +558,7 @@ static int gnudb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, cons
 			cdinfo_log("cdinfo: reading %s (query %d)", query + 14, code);
 			url_append(query, sizeof(query), hello);
 			strcat(query, "&proto=6");
-			len = http_get(host, port, path, query, reply, CDINFO_REPLY_MAX);
+			len = http_get(https, host, port, path, query, reply, CDINFO_REPLY_MAX);
 			if (len < 0)
 				return CDINFO_ERR_NETWORK;
 			if (atoi(reply) != 210) {
@@ -810,6 +851,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	char *pick_end = 0;
 	char *trk;
 	int port;
+	int https;
 	int last;
 	int leadout;
 	int audio;
@@ -821,7 +863,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	mb_toc(toc, &last, &leadout);
 	cdinfo_log("cdinfo: MusicBrainz disc id %s", id, last);
 	snprintf(query, sizeof(query), "%s/discid/%s", base, id);
-	if (parse_url(query, host, sizeof(host), &port, path, sizeof(path)) != 0) {
+	if (parse_url(query, &https, host, sizeof(host), &port, path, sizeof(path)) != 0) {
 		cdinfo_log("cdinfo: bad MusicBrainz URL %s", base, 0);
 		return CDINFO_ERR_NETWORK;
 	}
@@ -831,7 +873,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		strcat(query, num);
 	}
 	strcat(query, "&inc=artist-credits+recordings");
-	len = http_get(host, port, path, query, reply, CDINFO_REPLY_MAX);
+	len = http_get(https, host, port, path, query, reply, CDINFO_REPLY_MAX);
 	if (len < 0)
 		return CDINFO_ERR_NETWORK;
 	end = reply + len;

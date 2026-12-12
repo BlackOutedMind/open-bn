@@ -39,6 +39,8 @@ const BUTTON_PD = 2;
 
 #include "player.inc"
 
+#include "cdinfo.inc"
+
 forward Float:get_node_x(node);
 forward Float:get_node_y(node);
 forward Float:get_node_z(node);
@@ -1072,6 +1074,7 @@ new g_db_open;
 new g_pd_result; /* what query_album returned for the portable device */
 new g_album_no; /* MusicAlbumNo of the last visit: the album to select, or ALBUM_NO_* */
 new g_idle_since = -1; /* the second the pad became idle on the button of the portable device */
+new g_cdinfo_state = CDINFO_IDLE; /* the state of the lookup of the CD names last applied */
 new g_change_done = -1; /* set to 1 by the player when it has taken the change of album */
 
 /* Copies src into dest doubling each single quote, for a quoted SQL string. */
@@ -1331,6 +1334,7 @@ handle_messages()
         }
     }
     update_album_info();
+    poll_cdinfo();
     update_buttons_pad_help();
     new cursor = GetPubVar(g_mode_buttons, "cursor");
     if (cursor == BUTTON_PD)
@@ -1804,6 +1808,30 @@ on_album_push(button)
     SendMessage(g_active, TAG("PUSH"), 0, 0, 0, 0);
 }
 
+/* Once the lookup of the CD names ends, shows the album name it found in the box if the audio CD is selected. */
+poll_cdinfo()
+{
+    new state = cdinfoState();
+    if (state == g_cdinfo_state)
+    {
+        return;
+    }
+    g_cdinfo_state = state;
+    if (state != CDINFO_FOUND || g_album_mode != MUSIC_ALBUM_CD || !g_album_idle)
+    {
+        return;
+    }
+    if (cdinfoGet(CDINFO_ALBUM, 0, g_album_title, 256) > 0)
+    {
+        set_box_header(0, g_album_title);
+    }
+    new artist[256];
+    if (cdinfoGet(CDINFO_ARTIST, 0, artist, 256) > 0)
+    {
+        avalSet("ArtistName", artist);
+    }
+}
+
 /*
  * When the album stops, shows the name and the number of the selected album in the box and keeps its values in the
  * aval file for the information page: the length and the size of the audio CD, or the row of the album.
@@ -1865,8 +1893,12 @@ update_album_info()
                     }
                     avalSet("Length", length);
                     new artist[256];
-                    get_tag_attr("TEXT", "msgmusic_ainfo_artist_default", "value", artist, 256);
+                    if (cdinfoGet(CDINFO_ARTIST, 0, artist, 256) <= 0)
+                    {
+                        get_tag_attr("TEXT", "msgmusic_ainfo_artist_default", "value", artist, 256);
+                    }
                     avalSet("ArtistName", artist);
+                    cdinfoGet(CDINFO_ALBUM, 0, g_album_title, 256);
                 }
                 else if (g_album_mode == MUSIC_ALBUM_PD)
                 {
@@ -1903,6 +1935,7 @@ update_album_info()
             else if (g_album_mode == MUSIC_ALBUM_CD)
             {
                 get_tag_attr("TEXT", "msgmusic_ainfo_audiocd", "value", g_album_title, 256);
+                cdinfoGet(CDINFO_ALBUM, 0, g_album_title, 256);
             }
             else
             {
@@ -2647,6 +2680,11 @@ query_album(mode)
         {
             g_disc_type = get_disc_type();
             g_cd_items = g_disc_type == CDVD_CDDA ? 1 : 0;
+            if (g_cd_items)
+            {
+                cdinfoLookup();
+                g_cdinfo_state = CDINFO_BUSY;
+            }
             return g_cd_items;
         }
         case MUSIC_ALBUM_PD:

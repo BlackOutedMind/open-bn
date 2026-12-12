@@ -7,8 +7,8 @@ Usage: python3 tools/ota.py release [--version V] [--notes FILE] [--publish] [--
        .venv/bin/python tools/ota.py config HOST [URL | --off]
        (on the host, from the repository root, after make build)
 
-release   packs what `make build` made (bn, the modules, the scripts, usbpad.o when built: the
-          parts of `make deploy` but ssh) into build/ota/:
+release   packs what `make build` made (bn, the modules, the scripts, usbpad.o and the SSH server of
+          `make ssh-build` when they are built) into build/ota/:
             content-V.dat   a tar archive: the files and run.sh, the console side of make deploy,
                             which the System Update of this bn unpacks and runs as root
             bnversion.svr   the version list: "V," (installed: nothing to do), "*,content-V.dat"
@@ -83,6 +83,8 @@ def default_version():
 def ota_script(parts):
     """The console side: make deploy's script, reading the files from $O, then the version."""
     text = deploy.deploy_script('', parts)
+    # a dropbear that does not start is reported, but does not fail the update of everything else
+    text = text.replace('tail -5 /tmp/dropbear.log; exit 1; }', 'tail -5 /tmp/dropbear.log; }')
     text = text.replace('set -e\n', 'set -e\necho "ota        $(date)"\n', 1)
     return text + 'get bnversion.dat $B/sysconf/bnversion.dat 644\nsync\necho "ota        done"\n'
 
@@ -99,7 +101,11 @@ def release(version, notes, publish, repo):
     parts = [p for p in deploy.built_parts()]
     if 'bn' not in parts:
         sys.exit('error: no build/bn.elf: run make build first')
-    files = {'bn': ['bn.elf'], 'script': ['script.tar.gz'], 'usbpad': ['kmod/usbpad.o']}
+    if deploy.ssh_built():  # the SSH server of make ssh-build, installed and started as make ssh does
+        parts.append('ssh')
+        deploy.stage_ssh()
+    files = {'bn': ['bn.elf'], 'script': ['script.tar.gz'], 'usbpad': ['kmod/usbpad.o'],
+             'ssh': ['ssh/dropbearmulti', 'ssh/sshd.sh']}
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
     content = f'content-{version}.dat'

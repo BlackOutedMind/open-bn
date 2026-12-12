@@ -47,8 +47,8 @@ The branch `ota` holds only the latest release, in one commit pushed with `--for
 
 - `bnversion.svr`: the version list, `<version>,` (already installed) and `*,content-<version>.dat`
   (any other version). The `*` line, and a URL relative to the list, are additions of this `bn`.
-- `content-<version>.dat`: a tar archive with `bn`, the modules, the scripts, `usbpad.o` when it is
-  built, `bnversion.dat`, and `run.sh`, the console side of `make deploy`. This `bn` takes a tar
+- `content-<version>.dat`: a tar archive with `bn`, the modules, the scripts, `usbpad.o` and the
+  SSH server (`make ssh-build`) when they are built, `bnversion.dat`, and `run.sh`, the console side of `make deploy`. This `bn` takes a tar
   archive where Sony's update has a `SceBNSysupDef` package of RPMs. It copies the archive to
   `/bntmp`, unpacks it, and runs `run.sh` as root. The output goes to `/tmp/ota.log` on the
   console.

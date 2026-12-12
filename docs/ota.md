@@ -25,6 +25,12 @@ the release (default `OPENBN-<UTC date>.<time>-<commit>`). The console compares 
 line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told it is
 up to date.
 
+System Update says the console is up to date when the release served is the one it already has: a new
+`make build` is only offered once `make release` packs it (with `PUBLISH=1` for jsDelivr and for
+`make ota-serve`, which serves the branch `ota`; `make ota-serve LOCAL=1` serves `build/ota/` without
+publishing). `make ota-serve` prints the version it serves, and the console's is the first line of
+`/opt0/bn/sysconf/bnversion.dat`.
+
 `make rollback PS2=<ip>` undoes an update as it undoes a deploy: the update is a `make deploy` run
 by the console itself, so it keeps the same `.orig` files.
 

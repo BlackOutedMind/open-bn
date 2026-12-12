@@ -187,12 +187,35 @@ class Relay(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def served_version(local, repo):
+    """The version of the release in build/ota/ (local) or on the branch ota, or None."""
+    try:
+        if local:
+            with open(f'{ROOT}/{OUT}/bnversion.svr') as f:
+                text = f.read()
+        else:
+            url = f'https://raw.githubusercontent.com/{repo}/{BRANCH}/bnversion.svr'
+            with urllib.request.urlopen(url, timeout=30) as r:
+                text = r.read().decode()
+    except OSError:
+        return None
+    first = text.split('\n', 1)[0]
+    return first.split(',', 1)[0] or None
+
+
 def serve(port, local, repo):
     Relay.repo, Relay.local = repo_name(repo), local
     server = http.server.ThreadingHTTPServer(('0.0.0.0', port), Relay)
     src = f'{OUT}/' if local else f'branch {BRANCH} of {Relay.repo}'
     print(f'serve      {src} on port {port}; on the console: make ota-config PS2=<ip> '
           f'URL=http://<this PC>:{port}/bnversion.svr')
+    # The console says it is up to date when the version served is the one it has: say which one that is.
+    served = served_version(local, Relay.repo)
+    built = served_version(True, None)
+    print(f'version    {served or "none (run make release)"}')
+    if not local and built and built != served:
+        print(f'warning: build/ota/ holds {built}, which is not published: run make release PUBLISH=1, '
+              f'or make ota-serve LOCAL=1 to serve it from here')
     try:
         server.serve_forever()
     except KeyboardInterrupt:

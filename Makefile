@@ -54,7 +54,7 @@ kmod:
 	@$(DOCKER) python3 tools/build_kmod.py
 
 # Install the build on the PS2 at PS2=<address> over telnet, keeping the installed files the first
-# time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, a module).
+# time (tools/deploy_ps2.py, on the host); P="<part> ..." installs only those (bn, script, usbpad, a module).
 # NOREBOOT=1 leaves the console running: the new files run from its next start.
 deploy: build need-ps2
 	@.venv/bin/python tools/deploy_ps2.py $(PS2) $(P) $(if $(NOREBOOT),--no-reboot)

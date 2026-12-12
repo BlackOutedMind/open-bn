@@ -299,14 +299,23 @@ static int identify(UsbPad *p, const unsigned char *d, int len)
 	return 1;
 }
 
-static int port_free(int port)
-{
-	int i;
+/* The PS2 port (0 or 1, the two pads bn reads) for a new pad: the first one
+   no other USB pad uses, else port 0. */
+#define PS2_PORTS 2
 
-	for (i = 0; i < MAX_PADS; i++)
-		if (s_pads[i].fd >= 0 && s_pads[i].port == port)
-			return 0;
-	return 1;
+static int pick_port(const UsbPad *self)
+{
+	int port, i, used;
+
+	for (port = 0; port < PS2_PORTS; port++) {
+		used = 0;
+		for (i = 0; i < MAX_PADS; i++)
+			if (&s_pads[i] != self && s_pads[i].fd >= 0 && s_pads[i].port == port)
+				used = 1;
+		if (!used)
+			return port;
+	}
+	return 0;
 }
 
 /* Claims the pad's interface; when the usbpad module holds it, asks the module
@@ -377,8 +386,7 @@ static void open_pad(int bus, int dev)
 		p->fd = -1;
 		return;
 	}
-	for (p->port = 0; p->port < MAX_PADS - 1 && !port_free(p->port); p->port++)
-		;
+	p->port = pick_port(p);
 	p->errors = 0;
 	p->reports = 0;
 	p->buttons = 0;

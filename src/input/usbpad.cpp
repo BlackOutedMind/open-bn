@@ -110,6 +110,7 @@ static const PadId s_ids[] = {
 #define MAX_PADS 4
 #define REPORT_MAX 64
 #define SCAN_FRAMES 120 /* about two seconds between looks for new pads */
+#define DS3_LED_AGAIN 100 /* reports (one or two seconds) before the DS3 LEDs are set again */
 #define MAX_ERRORS 30   /* failed reports in a row before a pad is dropped */
 
 struct UsbPad {
@@ -249,6 +250,7 @@ static void ds3_leds(UsbPad *p)
 
 	memset(r, 0, sizeof r);
 	r[0] = 0x01;
+	r[1] = 0x01; /* as hid-sony's default report */
 	r[2] = 0xff; /* rumble: right duration, force 0, left duration, force 0 */
 	r[4] = 0xff;
 	r[10] = 0x02 << p->port;
@@ -644,6 +646,11 @@ static void reap(UsbPad *p)
 			}
 			p->reports++;
 			parse(p, p->report, p->urb.actual_length);
+			/* A DualShock 3 can drop the LED report sent right after it starts
+			   (seen on hardware: the request succeeds, the LEDs go dark): send it
+			   again once the pad has been reporting for a moment. */
+			if (p->type == PAD_DS3 && (p->reports == DS3_LED_AGAIN || p->reports == 10 * DS3_LED_AGAIN))
+				ds3_leds(p);
 			p->errors = 0;
 		} else {
 			usb_log("%03d/%03d: read failed: status %d, length %d", p->bus, p->dev, p->urb.status,

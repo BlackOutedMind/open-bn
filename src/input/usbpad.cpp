@@ -123,10 +123,11 @@ struct UsbPad {
 	int errors;
 	int reports; /* reports read, for the log */
 	int pending;     /* the IN URB is submitted */
+	int outPending;  /* the OUT URB is submitted */
 	UsbUrb urb;
 	unsigned char report[REPORT_MAX];
 	UsbUrb outUrb;
-	unsigned char out[32]; /* output report on the interrupt OUT endpoint */
+	unsigned char out[48]; /* output report on the interrupt OUT endpoint */
 	unsigned short buttons; /* active high */
 	unsigned char stick[4]; /* LX, LY, RX, RY, 128 = centre */
 	unsigned char l2, r2;   /* analogue triggers, 0..255 */
@@ -192,10 +193,13 @@ static void pad_close(UsbPad *p)
 		return;
 	if (p->pending)
 		ioctl(p->fd, USBDEVFS_DISCARDURB, &p->urb);
+	if (p->outPending)
+		ioctl(p->fd, USBDEVFS_DISCARDURB, &p->outUrb);
 	ioctl(p->fd, USBDEVFS_RELEASEINTERFACE, &p->ifnum);
 	close(p->fd);
 	p->fd = -1;
 	p->pending = 0;
+	p->outPending = 0;
 }
 
 static int submit_in(UsbPad *p)
@@ -229,6 +233,8 @@ static int ctrl(int fd, int type, int req, int value, int index, void *data, int
    skips the URB when it completes. */
 static void submit_out(UsbPad *p, int len)
 {
+	if (p->outPending)
+		return;
 	memset(&p->outUrb, 0, sizeof p->outUrb);
 	p->outUrb.type = URB_TYPE_BULK;
 	p->outUrb.endpoint = p->epOut;
@@ -237,6 +243,8 @@ static void submit_out(UsbPad *p, int len)
 	p->outUrb.usercontext = 0;
 	if (ioctl(p->fd, USBDEVFS_SUBMITURB, &p->outUrb) < 0)
 		usb_log("%03d/%03d: output report failed: %s", p->bus, p->dev, strerror(errno));
+	else
+		p->outPending = 1;
 }
 
 /* The DualShock 3 player LEDs: output report 1 (rumble off, then the LED
@@ -257,6 +265,12 @@ static void ds3_leds(UsbPad *p)
 	for (i = 0; i < 4; i++)
 		memcpy(r + 11 + 5 * i, led, sizeof led);
 	rc = ctrl(p->fd, 0x21, 0x09, 0x0201, p->ifnum, r, sizeof r);
+	/* Many DualShock 3 clones (hid-sony's SHANWAN quirk) take the report only
+	   on the interrupt OUT endpoint: send it there as well. */
+	if (p->epOut != 0) {
+		memcpy(p->out, r, sizeof r);
+		submit_out(p, sizeof r);
+	}
 	usb_log("%03d/%03d: DualShock 3 LED %d: %d (%s)", p->bus, p->dev, p->port + 1, rc,
 	    rc < 0 ? strerror(errno) : "ok");
 }
@@ -433,6 +447,7 @@ static void open_pad(int bus, int dev)
 	p->bus = bus;
 	p->dev = dev;
 	p->pending = 0;
+	p->outPending = 0;
 	if (!identify(p, desc, len) || !claim(p)) {
 		close(p->fd);
 		p->fd = -1;
@@ -631,8 +646,14 @@ static void reap(UsbPad *p)
 			}
 			return;
 		}
+		if (done == &p->outUrb) { /* the LED request */
+			p->outPending = 0;
+			if (p->outUrb.status != 0)
+				usb_log("%03d/%03d: output report: status %d", p->bus, p->dev, p->outUrb.status);
+			continue;
+		}
 		if (done != &p->urb)
-			continue; /* the LED request */
+			continue;
 		p->pending = 0;
 		if (p->urb.status == 0 && p->urb.actual_length > 0) {
 			if (p->reports < 3) {

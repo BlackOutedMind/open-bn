@@ -302,6 +302,8 @@ void myPad::GetData(unsigned short force)
 		m_analog = 0;
 		m_pressMode = 0;
 		ioctl(m_fd, PS2PAD_IOCGETSTAT, &m_readMode);
+		if (m_slot == 0)
+			UsbPad_SetPortPad(m_port, m_readMode != PS2PAD_STAT_NOTCON);
 		if (m_readMode == 0) {
 			s_pressFails[m_port][m_slot] = 0;
 			pad_button_read(force);
@@ -462,6 +464,8 @@ void myPad::GetData(unsigned short force)
 		break;
 	default:
 		ioctl(m_fd, PS2PAD_IOCGETSTAT, &m_readMode);
+		if (m_slot == 0)
+			UsbPad_SetPortPad(m_port, m_readMode != PS2PAD_STAT_NOTCON);
 		if (m_readMode == 3)
 			m_state = 0;
 		if (m_readMode == 0)

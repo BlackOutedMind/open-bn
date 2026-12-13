@@ -287,10 +287,25 @@ static void ds4_lightbar(UsbPad *p)
 	usb_log("%03d/%03d: DualShock 4 light bar for player %d", p->bus, p->dev, p->port + 1);
 }
 
+/* Shows the player number of the PS2 port the pad is merged into: the
+   DualShock 3 LEDs, the DualShock 4 light bar, the Xbox 360 ring. */
+static void show_player(UsbPad *p)
+{
+	if (p->type == PAD_DS3) {
+		ds3_leds(p);
+	} else if (p->type == PAD_DS4 && p->epOut != 0) {
+		ds4_lightbar(p);
+	} else if (p->type == PAD_X360 && p->epOut != 0) {
+		p->out[0] = 0x01;
+		p->out[1] = 0x03;
+		p->out[2] = 0x06 + p->port; /* player 1..4 LED on */
+		submit_out(p, 3);
+	}
+}
+
 /* What starts a pad sending reports: the DualShock 3 waits for a request of
    its feature report 0xF2 (or a set of 0xF4); an Xbox 360 pad is told which
-   player LED to light, which some clones need first. Each pad then shows the
-   player number of the PS2 port it is merged into. */
+   player LED to light, which some clones need first. */
 static void pad_start(UsbPad *p)
 {
 	if (p->type == PAD_DS3) {
@@ -303,14 +318,30 @@ static void pad_start(UsbPad *p)
 
 		usb_log("%03d/%03d: DualShock 3 start: get 0xF2 %d (%s), set 0xF4 %d (%s)", p->bus, p->dev, r1,
 		    r1 < 0 ? strerror(e1) : "ok", r2, r2 < 0 ? strerror(errno) : "ok");
-		ds3_leds(p);
-	} else if (p->type == PAD_DS4 && p->epOut != 0) {
-		ds4_lightbar(p);
-	} else if (p->type == PAD_X360 && p->epOut != 0) {
-		p->out[0] = 0x01;
-		p->out[1] = 0x03;
-		p->out[2] = 0x06 + p->port; /* player 1..4 LED on */
-		submit_out(p, 3);
+	}
+	show_player(p);
+}
+
+static int pick_port(const UsbPad *self);
+
+/* Moves each USB pad to the port pick_port gives now (a pad was plugged in or
+   out of a PS2 port, or another USB pad left) and shows the new number. */
+static void reassign()
+{
+	int i, port;
+
+	for (i = 0; i < MAX_PADS; i++) {
+		UsbPad *p = &s_pads[i];
+
+		if (p->fd < 0)
+			continue;
+		port = pick_port(p);
+		if (port == p->port)
+			continue;
+		usb_log("%03d/%03d: moved from port %d to port %d", p->bus, p->dev, p->port, port);
+		p->port = port;
+		p->buttons = 0;
+		show_player(p);
 	}
 }
 
@@ -360,22 +391,39 @@ static int identify(UsbPad *p, const unsigned char *d, int len)
 	return 1;
 }
 
-/* The PS2 port (0 or 1, the two pads bn reads) for a new pad: the first one
-   no other USB pad uses, else port 0. */
+/* The PS2 port (0 or 1, the two pads bn reads) for a USB pad: the first one
+   with neither a pad plugged in nor another USB pad, else the first without
+   another USB pad, else port 0. */
 #define PS2_PORTS 2
+
+static int s_portPad[PS2_PORTS]; /* a pad is plugged in the port (mypad.cpp) */
+
+void UsbPad_SetPortPad(int port, int present)
+{
+	if (port >= 0 && port < PS2_PORTS)
+		s_portPad[port] = present;
+}
+
+static int usb_port_used(const UsbPad *self, int port)
+{
+	int i;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (&s_pads[i] != self && s_pads[i].fd >= 0 && s_pads[i].port == port)
+			return 1;
+	return 0;
+}
 
 static int pick_port(const UsbPad *self)
 {
-	int port, i, used;
+	int port;
 
-	for (port = 0; port < PS2_PORTS; port++) {
-		used = 0;
-		for (i = 0; i < MAX_PADS; i++)
-			if (&s_pads[i] != self && s_pads[i].fd >= 0 && s_pads[i].port == port)
-				used = 1;
-		if (!used)
+	for (port = 0; port < PS2_PORTS; port++)
+		if (!s_portPad[port] && !usb_port_used(self, port))
 			return port;
-	}
+	for (port = 0; port < PS2_PORTS; port++)
+		if (!usb_port_used(self, port))
+			return port;
 	return 0;
 }
 
@@ -701,6 +749,7 @@ void UsbPad_Poll()
 	if (++s_frames >= SCAN_FRAMES) {
 		s_frames = 0;
 		scan();
+		reassign();
 	}
 	for (i = 0; i < MAX_PADS; i++)
 		if (s_pads[i].fd >= 0)

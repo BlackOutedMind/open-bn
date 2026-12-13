@@ -10,11 +10,15 @@
    once per frame, before the PS2 pads are read. */
 void UsbPad_Poll();
 
-/* Merges the USB pad given to `port` (the first pad found goes to port 0, the
-   second to port 1) into a PS2 pad packet: `buttons` is active low as the
+/* Merges the USB pad given to `port` (a port with no pad plugged in first,
+   see UsbPad_SetPortPad) into a PS2 pad packet: `buttons` is active low as the
    driver gives it, `analog` the 16 bytes after them (RX, RY, LX, LY, then the
    12 pressures). With `swap`, its circle and cross are swapped (cross
    confirms). Returns 0 when no USB pad has that port. */
+/* Tells whether a pad is plugged in the PS2 port `port` (0 or 1): a USB pad
+   takes a port without one, and shows that player number on its LEDs. */
+void UsbPad_SetPortPad(int port, int present);
+
 int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int swap);
 
 #endif

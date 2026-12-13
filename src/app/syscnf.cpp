@@ -33,6 +33,8 @@
 #include "thread/thposixthread.h"
 #include "thread/thjob.h"
 
+int padEnterOverride(int setting); /* input/mypad.cpp: the padswap file over the setting */
+
 struct SysOptBlock {
 	/* 0x00 */ int kbType;
 	/* 0x04 */ int kbWait;
@@ -2145,7 +2147,7 @@ void syscnf_setSysOpt(bool flag)
 		SysOption.m_atokKeyBind = g_raw.opt.atokKeyBind;
 		SysOption.m_softkbOnOff = g_raw.opt.skbOnOff;
 		SysOption.m_softkbQwerty = g_raw.opt.skbQwerty;
-		SysOption.setPadEnter(g_raw.opt.padEnter);
+		SysOption.setPadEnter(padEnterOverride(g_raw.opt.padEnter));
 	} else {
 		SysOption.setKeyboardType(g_raw.opt.kbType);
 		SysOption.setKeyboardRepeatWait(g_raw.opt.kbWait);
@@ -2157,7 +2159,7 @@ void syscnf_setSysOpt(bool flag)
 		SysOption.setAtokKeyBind(g_raw.opt.atokKeyBind);
 		SysOption.setSoftkbOnOff(g_raw.opt.skbOnOff);
 		SysOption.setSoftkbQwerty(g_raw.opt.skbQwerty);
-		SysOption.setPadEnter(g_raw.opt.padEnter);
+		SysOption.setPadEnter(padEnterOverride(g_raw.opt.padEnter));
 	}
 	SysOption.setSpdif(g_raw.spdif);
 	SysOption.setAspect(g_raw.aspect);

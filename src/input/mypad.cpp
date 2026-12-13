@@ -37,37 +37,62 @@ static int open_as_root(const char *path, int flags)
 }
 
 /* The confirm button is the "enter" of [pad] in system.ini, set in the
-   System Settings (SysOption.getPadEnter(): 1 when cross confirms). This file
-   can override it by its first character: '0' circle confirms, '1' cross
-   confirms for every pad. Without it, cross confirms as the settings say,
+   System Settings (SysOption.getPadEnter(): 1 when cross confirms); a
+   language pack without the Controller group in the System Settings cannot
+   change it, and it stays circle. This file overrides the setting by its
+   first character, for the pads, the remote and the button names on the
+   screen alike: '0' circle confirms; '1' cross confirms; '2' cross confirms,
    except for a pad that claims a pressure mode but refuses it: the 8BitDo
    Retro Receiver for PS in its default, white LED mode, which already sends
-   cross and circle swapped. A DualShock 1 (no pressure mode at all) is still
-   swapped. */
+   cross and circle swapped. Without the file the setting decides, with that
+   same 8BitDo exception for cross. A DualShock 1 (no pressure mode at all)
+   is still swapped. */
 #define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
 
-/* The first character of PAD_SWAP_FILE ('2' without one), read once. */
+/* The first character of PAD_SWAP_FILE (0 without one), read once. */
 static int s_swapFile = -1;
+
+static int swap_file()
+{
+	if (s_swapFile < 0) {
+		int fd = open_as_root(PAD_SWAP_FILE, O_RDONLY);
+		char c = 0;
+
+		if (fd >= 0) {
+			if (read(fd, &c, 1) != 1)
+				c = 0;
+			close(fd);
+		}
+		s_swapFile = c == '0' || c == '1' || c == '2' ? c : 0;
+	}
+	return s_swapFile;
+}
+
+/* The confirm button the System Settings give (1 cross), or that of
+   PAD_SWAP_FILE when there is one; syscnf.cpp sets SysOption with it. */
+int padEnterOverride(int setting)
+{
+	int f = swap_file();
+
+	if (f == '0')
+		return 0;
+	if (f == '1' || f == '2')
+		return 1;
+	return setting;
+}
 
 /* 1 when cross confirms and circle goes back, 0 for circle, 2 for 1 with the
    8BitDo exception above. Follows the System Settings as they change. */
 static int swap_cross_circle()
 {
-	if (s_swapFile < 0) {
-		int fd = open_as_root(PAD_SWAP_FILE, O_RDONLY);
-		char c = '2';
+	int f = swap_file();
 
-		if (fd >= 0) {
-			if (read(fd, &c, 1) != 1)
-				c = '2';
-			close(fd);
-		}
-		s_swapFile = c;
-	}
-	if (s_swapFile == '0')
+	if (f == '0')
 		return 0;
-	if (s_swapFile == '1')
+	if (f == '1')
 		return 1;
+	if (f == '2')
+		return 2;
 	return SysOption.getPadEnter() ? 2 : 0;
 }
 

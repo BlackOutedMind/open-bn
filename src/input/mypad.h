@@ -29,6 +29,7 @@
 #define PAD_BACK PAD_CROSS
 
 unsigned short padSwapEnter(unsigned short buttons);
+int padEnterOverride(int setting);
 
 /* The six actuator bytes, copied as one block. */
 union myPadAct6 {

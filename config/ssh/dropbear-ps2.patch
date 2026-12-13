@@ -93,3 +93,39 @@ index ca19382d..8558178a 100644
  	/* check the shell is valid. If /etc/shells doesn't exist, getusershell()
  	 * should return some standard shells like "/bin/sh" and "/bin/csh" (this
  	 * is platform-specific) */
+
+diff --git a/src/netio.c b/src/netio.c
+--- a/src/netio.c
++++ b/src/netio.c
+@@ -549,7 +549,9 @@
+ #endif
+ 	
+ 	memset(&hints, 0, sizeof(hints));
+-	hints.ai_family = AF_UNSPEC; /* TODO: let them flag v4 only etc */
++	/* PS2: IPv4 only. The console's kernel has no IPv6, and dropbear wrote through a NULL
++	   pointer on the second address glibc 2.2.2 returned. */
++	hints.ai_family = AF_INET;
+ 	hints.ai_socktype = SOCK_STREAM;
+ 
+ 	/* for calling getaddrinfo:
+@@ -595,13 +597,19 @@
+ 	nsock = 0;
+ 	for (res = res0; res != NULL && nsock < sockcount;
+ 			res = res->ai_next) {
++		if (res->ai_addr == NULL) {
++			continue;
++		}
++		allocated_lport_p = NULL;
+ 		if (allocated_lport > 0) {
+ 			if (AF_INET == res->ai_family) {
+ 				allocated_lport_p = &((struct sockaddr_in *)res->ai_addr)->sin_port;
+ 			} else if (AF_INET6 == res->ai_family) {
+ 				allocated_lport_p = &((struct sockaddr_in6 *)res->ai_addr)->sin6_port;
+ 			}
+-			*allocated_lport_p = htons(allocated_lport);
++			if (allocated_lport_p) {
++				*allocated_lport_p = htons(allocated_lport);
++			}
+ 		}
+ 
+ 		/* Get a socket */

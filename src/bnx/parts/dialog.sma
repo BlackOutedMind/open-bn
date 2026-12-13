@@ -753,7 +753,9 @@ main()
                 }
                 break;
             }
-            else if (pressed & PAD_CROSS && padhelp & PADHELP_CROSS && (!g_button_count || !is_animating2(focus)))
+            /* open-bn: a message without buttons also closes with the circle, whichever button confirms */
+            else if ((pressed & PAD_CROSS || (!g_button_count && pressed & PAD_CIRCLE)) && padhelp & PADHELP_CROSS
+                     && (!g_button_count || !is_animating2(focus)))
             {
                 play_sound(se_cancel, SE_CANCEL);
                 canceled = 1;

@@ -17,6 +17,7 @@
 
 #include "lib/resuid.h"
 #include "usbpad.h"
+#include "app/bnexec.h"
 
 /* usbdevfs of the 2.4 kernel (linux/usbdevice_fs.h). */
 struct UsbCtrl {
@@ -131,6 +132,7 @@ struct UsbPad {
 	unsigned short buttons; /* active high */
 	unsigned char stick[4]; /* LX, LY, RX, RY, 128 = centre */
 	unsigned char l2, r2;   /* analogue triggers, 0..255 */
+	int home;               /* the PS / guide button is held */
 };
 
 #define LOG_FILE "/tmp/usbpad.log"
@@ -502,6 +504,7 @@ static void open_pad(int bus, int dev)
 	p->buttons = 0;
 	p->stick[0] = p->stick[1] = p->stick[2] = p->stick[3] = 128;
 	p->l2 = p->r2 = 0;
+	p->home = 0;
 	usb_log("%03d/%03d: pad type %d, interface %d, in 0x%02x, out 0x%02x, port %d", bus, dev, p->type, p->ifnum,
 	    p->epIn, p->epOut, p->port);
 	pad_start(p);
@@ -601,6 +604,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		if (len < 10 || r[0] != 0x01)
 			return;
 		p->buttons = r[2] | (r[3] << 8);
+		p->home = r[4] & 0x01;
 		p->stick[0] = r[6];
 		p->stick[1] = r[7];
 		p->stick[2] = r[8];
@@ -612,6 +616,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		if (len < 10 || r[0] != 0x01)
 			return;
 		sony_buttons(p, r[5], r[6]);
+		p->home = r[7] & 0x01;
 		p->stick[0] = r[1];
 		p->stick[1] = r[2];
 		p->stick[2] = r[3];
@@ -623,6 +628,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		if (len < 10 || r[0] != 0x01)
 			return;
 		sony_buttons(p, r[8], r[9]);
+		p->home = len > 10 && (r[10] & 0x01);
 		p->stick[0] = r[1];
 		p->stick[1] = r[2];
 		p->stick[2] = r[3];
@@ -651,6 +657,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 			p->buttons |= B_L3;
 		if (r[2] & 0x80)
 			p->buttons |= B_R3;
+		p->home = (r[3] & 0x04) != 0; /* guide */
 		if (r[3] & 0x01)
 			p->buttons |= B_L1;
 		if (r[3] & 0x02)
@@ -736,6 +743,30 @@ static void reap(UsbPad *p)
 	}
 }
 
+/* Holding the PS button (the guide button of an Xbox 360 pad) for about a
+   second restarts the console, as the PSBBN menu's restart does: like the
+   reset button. The hold keeps a knock on the button from restarting it. */
+#define HOME_FRAMES 60
+
+static int s_homeFrames;
+
+static void check_home()
+{
+	int i, held = 0;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (s_pads[i].fd >= 0 && s_pads[i].home)
+			held = 1;
+	if (!held) {
+		s_homeFrames = 0;
+		return;
+	}
+	if (++s_homeFrames == HOME_FRAMES) {
+		usb_log("PS button held: restart");
+		bnArmReboot();
+	}
+}
+
 void UsbPad_Poll()
 {
 	int i;
@@ -754,6 +785,7 @@ void UsbPad_Poll()
 	for (i = 0; i < MAX_PADS; i++)
 		if (s_pads[i].fd >= 0)
 			reap(&s_pads[i]);
+	check_home();
 }
 
 /* A stick far enough from the centre to count: smaller moves are noise. */

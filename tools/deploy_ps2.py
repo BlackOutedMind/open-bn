@@ -90,13 +90,11 @@ S=$B/autostart.sh
 grep -qx 'sh /opt0/ssh/sshd.sh' $S 2>/dev/null || echo 'sh /opt0/ssh/sshd.sh' >> $S
 echo "deploy     $S starts it at boot"
 echo "start      dropbear (the first time it makes the host keys: wait a few seconds)"
+# the downloaded file can stay open for writing (exec fails with "Text file busy", seen on the
+# console): a fresh copy is a new file that nothing holds
+cp /opt0/ssh/dropbearmulti /opt0/ssh/d.new && mv /opt0/ssh/d.new /opt0/ssh/dropbearmulti
 sync
-# a program just written can still be busy for exec (ETXTBSY) for a moment: try again
-for t in 1 2 3; do
-  sh /opt0/ssh/sshd.sh 2>/tmp/sshd.err && break
-  grep -q busy /tmp/sshd.err || { cat /tmp/sshd.err; break; }
-  sleep 2
-done
+sh /opt0/ssh/sshd.sh || true
 sleep 1
 [ -s $P ] && kill -0 `cat $P` || { echo "error: dropbear did not start, /tmp/dropbear.log:"; tail -5 /tmp/dropbear.log; exit 1; }
 echo "running    dropbear, pid `cat $P`, port 22"

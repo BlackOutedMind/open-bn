@@ -428,7 +428,9 @@ static char *http_build_request(struct sceHTTPClient *conn)
 		HTTP_SET_ERROR(conn, SCE_HTTP_ERR_NOMEM);
 		return 0;
 	}
-	if (sceHTTPLibStrcasecmp(conn->uri->scheme, "HTTPS") == 0 || conn->proxy_uri == 0) {
+	/* open-bn: an HTTPS request through the plain proxy also sends the absolute URI */
+	if (!sceHTTPUsesPlainProxy(conn)
+	    && (sceHTTPLibStrcasecmp(conn->uri->scheme, "HTTPS") == 0 || conn->proxy_uri == 0)) {
 		t = sceHTTPLibStrsave(conn->uri->path);
 		if (t == 0) {
 			HTTP_SET_ERROR(conn, SCE_HTTP_ERR_NOMEM);

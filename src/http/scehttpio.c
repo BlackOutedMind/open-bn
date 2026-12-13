@@ -270,6 +270,31 @@ close_out:
 
 static pthread_mutex_t g_http_io_mutex;
 
+/* open-bn: the plain proxy of sceHTTPSetPlainProxy and the host it serves. */
+static struct sceHTTPParsedURI *g_plain_proxy;
+static char g_plain_host[128];
+
+void sceHTTPSetPlainProxy(const char *proxy, const char *host)
+{
+	if (g_plain_proxy != 0) {
+		sceHTTPFreeURI(g_plain_proxy);
+		g_plain_proxy = 0;
+	}
+	g_plain_host[0] = 0;
+	if (proxy == 0 || *proxy == 0 || host == 0 || *host == 0 || strlen(host) >= sizeof(g_plain_host))
+		return;
+	g_plain_proxy = sceHTTPParseURI(proxy, 96);
+	if (g_plain_proxy != 0)
+		strcpy(g_plain_host, host);
+}
+
+int sceHTTPUsesPlainProxy(struct sceHTTPClient *conn)
+{
+	return g_plain_proxy != 0 && conn != 0 && conn->uri != 0 && conn->uri->scheme != 0 && conn->uri->host != 0
+	    && sceHTTPLibStrcasecmp(conn->uri->scheme, "HTTPS") == 0
+	    && sceHTTPLibStrcasecmp(conn->uri->host, g_plain_host) == 0;
+}
+
 /* Opens the connection: resolves the host (in a thread, polled every 100 ms
    until done or aborted), tries socket+connect up to 5 times while refused,
    then for HTTPS the proxy CONNECT and sceHTTPSOpen. An abort jumps back
@@ -291,12 +316,14 @@ static int http_do_open(struct sceHTTPClient *conn)
 	int code;
 	int s;
 	int i;
+	int plain; /* set before the sigsetjmp below and not changed after it */
 
 	if (conn == 0 || conn->uri == 0) {
 		HTTP_SET_ERROR(conn, SCE_HTTP_ERR_INVALID);
 		return -1;
 	}
-	uri = conn->proxy_uri ? conn->proxy_uri : conn->uri;
+	plain = sceHTTPUsesPlainProxy(conn);
+	uri = plain ? g_plain_proxy : conn->proxy_uri ? conn->proxy_uri : conn->uri;
 	conn->sock_flags = 0;
 	if (uri == 0 || (host = uri->host) == 0) {
 		HTTP_SET_ERROR(conn, SCE_HTTP_ERR_INVALID);
@@ -400,7 +427,7 @@ error:
 		conn->sock = s;
 		http_unblock_sigusr1();
 		if (connect(s, (struct sockaddr *)&sin, sizeof(sin)) == 0) {
-			if (sceHTTPLibStrcasecmp(conn->uri->scheme, "HTTPS") == 0) {
+			if (!plain && sceHTTPLibStrcasecmp(conn->uri->scheme, "HTTPS") == 0) {
 				if (conn->proxy_uri != 0 && http_proxy_connect(conn) < 0)
 					goto out;
 				pthread_setspecific(jb_key, 0);

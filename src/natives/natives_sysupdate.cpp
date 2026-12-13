@@ -644,11 +644,56 @@ static cell AMX_NATIVE_CALL n_sysUpdateClrFlag(AMX *amx, cell *params)
  */
 #define BNUPDATE_TXT "/opt0/bn/sysconf/bnupdate.txt"
 
+/*
+ * A line "proxy=<host>:<port>" of bnupdate.txt names a plain HTTP proxy for the https:// URLs of the
+ * update server (an oldssl-proxy: the console's SSL-C stops at TLS 1.0). It is taken out of buf.
+ */
+static char s_proxy[128];
+
+static void TakeProxyLine(char *buf)
+{
+	char *line = buf;
+
+	s_proxy[0] = 0;
+	while (*line) {
+		char *end = strchr(line, '\n');
+		char *next = end ? end + 1 : line + strlen(line);
+		if (strncasecmp(line, "proxy=", 6) == 0) {
+			int len = (end ? end : next) - (line + 6);
+			while (len > 0 && (line[6 + len - 1] == '\r' || line[6 + len - 1] == ' '))
+				len--;
+			if (len > 0 && len < (int)sizeof(s_proxy)) {
+				memcpy(s_proxy, line + 6, len);
+				s_proxy[len] = 0;
+			}
+			memmove(line, next, strlen(next) + 1);
+			continue;
+		}
+		line = next;
+	}
+}
+
+/* Points the HTTP library at the proxy of bnupdate.txt for the host of url, or clears it. */
+static void SetUpdateProxy(const char *url)
+{
+	char proxy[160];
+	sceHTTPParsedURI *u;
+
+	if (s_proxy[0] == 0 || (u = sceHTTPParseURI(url, 96)) == 0) {
+		sceHTTPSetPlainProxy(0, 0);
+		return;
+	}
+	snprintf(proxy, sizeof(proxy), "http://%s/", s_proxy);
+	sceHTTPSetPlainProxy(proxy, u->host);
+	sceHTTPFreeURI(u);
+}
+
 static int ReadPlainUrlFile(char *buf, int max)
 {
 	int fd = open(BNUPDATE_TXT, O_RDONLY);
 	int n;
 
+	s_proxy[0] = 0;
 	if (fd < 0)
 		return -1;
 	n = read(fd, buf, max - 1);
@@ -656,6 +701,8 @@ static int ReadPlainUrlFile(char *buf, int max)
 	if (n <= 0)
 		return -1;
 	buf[n] = 0;
+	TakeProxyLine(buf);
+	n = strlen(buf);
 	/* one URL per file is the usual form: drop the line break an editor adds */
 	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' '))
 		buf[--n] = 0;
@@ -701,6 +748,7 @@ parsed:
 		s_conf.password.erase();
 		s_conf.url = s_urlBuf;
 	}
+	SetUpdateProxy(s_conf.url.c_str());
 	if (!amx_addr_ok(amx, params[1], strlen(s_conf.user.c_str()) + params[1])) {
 		amx_RaiseError(amx, 5);
 		return 0;

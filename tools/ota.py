@@ -67,8 +67,8 @@ def repo_name(arg):
     return m.group(1)
 
 
-def jsdelivr_url(repo):
-    return f'http://cdn.jsdelivr.net/gh/{repo}@{BRANCH}/bnversion.svr'
+def jsdelivr_url(repo, scheme='http'):
+    return f'{scheme}://cdn.jsdelivr.net/gh/{repo}@{BRANCH}/bnversion.svr'
 
 
 def default_version():
@@ -222,14 +222,19 @@ def serve(port, local, repo):
         pass
 
 
-async def config_async(host, url):
+async def config_async(host, url, proxy=None):
     s = await deploy._ps2.login(host)
     try:
-        cmd = f'rm -f {CONF}' if url is None else f"echo '{url}' > {CONF} && chmod 644 {CONF}"
+        if url is None:
+            cmd = f'rm -f {CONF}'
+        else:
+            cmd = f"echo '{url}' > {CONF}" + (f" && echo 'proxy={proxy}' >> {CONF}" if proxy else '') \
+                + f' && chmod 644 {CONF}'
         rc, out = await s.run(cmd)
         if rc:
             sys.exit(f'error: {cmd}: {out.strip()}')
-        print(f'config     {CONF} ' + ('removed: the update server is BNUPDATE again' if url is None else f'= {url}'))
+        print(f'config     {CONF} ' + ('removed: the update server is BNUPDATE again' if url is None else f'= {url}')
+              + (f', through the proxy {proxy}' if url is not None and proxy else ''))
     finally:
         s.writer.write(b'exit\r\n')
         s.writer.close()
@@ -258,14 +263,22 @@ def main():
         return release(version, option(args, '--notes'), '--publish' in args, repo)
     if cmd == 'serve':
         return serve(int(option(args, '--port', '8080')), '--local' in args, repo)
+    proxy = option(args, '--proxy')
     hosts = [a for a in args if not a.startswith('--')]
     if not hosts or deploy._ps2 is None:
-        sys.exit('error: config HOST [URL | --off] (and make venv for telnetlib3)')
-    url = None if '--off' in args else (hosts[1] if len(hosts) > 1 else jsdelivr_url(repo_name(repo)))
-    if url is not None and not re.match(r'^http://[^\s\']+$', url):
-        sys.exit(f'error: {url}: the console needs a plain http:// URL')
+        sys.exit('error: config HOST [URL | --off] [--proxy HOST:PORT] (and make venv for telnetlib3)')
+    if proxy is not None and not re.match(r'^[A-Za-z0-9.-]+:[0-9]+$', proxy):
+        sys.exit(f'error: --proxy {proxy}: give HOST:PORT of the proxy (an oldssl-proxy, docs/ota.md)')
+    # jsDelivr answers plain HTTP with a redirect to HTTPS, which the console cannot follow: its
+    # https:// URL works through a proxy that does the TLS for the console
+    default = jsdelivr_url(repo_name(repo), 'https' if proxy else 'http')
+    url = None if '--off' in args else (hosts[1] if len(hosts) > 1 else default)
+    if url is not None and not re.match(r'^https?://[^\s\']+$', url):
+        sys.exit(f'error: {url}: not an http:// or https:// URL')
+    if url is not None and url.startswith('https://') and not proxy:
+        sys.exit(f'error: {url}: the console cannot fetch https:// itself (TLS 1.0): add PROXY=<host>:<port>')
     try:
-        return asyncio.run(config_async(hosts[0], url))
+        return asyncio.run(config_async(hosts[0], url, proxy))
     except (OSError, asyncio.IncompleteReadError) + deploy._ps2.TIMEOUTS as e:
         sys.exit(f'error: {hosts[0]}: {e}')
 

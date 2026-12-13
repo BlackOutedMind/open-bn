@@ -338,7 +338,7 @@ static void reassign()
 		port = pick_port(p);
 		if (port == p->port)
 			continue;
-		usb_log("%03d/%03d: moved from port %d to port %d", p->bus, p->dev, p->port, port);
+		usb_log("%03d/%03d: moved from port %d to port %d", p->bus, p->dev, p->port + 1, port + 1);
 		p->port = port;
 		p->buttons = 0;
 		show_player(p);

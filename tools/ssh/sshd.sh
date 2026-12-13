@@ -10,13 +10,12 @@ cd $D || exit 1
 for p in dropbear dropbearkey scp; do
   [ -e $p ] || ln -s dropbearmulti $p
 done
-# the host keys, once: ed25519 takes a moment on the EE, ecdsa a few seconds (no RSA: a minute or more)
-for t in ed25519 ecdsa; do
-  [ -s dropbear_${t}_host_key ] || ./dropbearkey -t $t -f dropbear_${t}_host_key >/dev/null 2>&1
-done
+# the host key, once: ed25519 takes a moment on the EE (no RSA: a minute or more; no ECDSA, it crashed)
+rm -f dropbear_ecdsa_host_key
+[ -s dropbear_ed25519_host_key ] || ./dropbearkey -t ed25519 -f dropbear_ed25519_host_key >>/tmp/dropbear.log 2>&1
 if [ -s $PID ] && kill -0 `cat $PID` 2>/dev/null; then
   exit 0
 fi
 # dropbear forks into the background on its own; -E: its messages (logins, errors) go to the log
-./dropbear -E -r $D/dropbear_ed25519_host_key -r $D/dropbear_ecdsa_host_key -D $D -P $PID \
+./dropbear -E -r $D/dropbear_ed25519_host_key -D $D -P $PID \
   -p ${SSH_PORT:-22} </dev/null >>/tmp/dropbear.log 2>&1

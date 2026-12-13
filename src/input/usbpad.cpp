@@ -247,30 +247,25 @@ static void submit_out(UsbPad *p, int len)
 		p->outPending = 1;
 }
 
-/* The DualShock 3 player LEDs: output report 1 (rumble off, then the LED
-   bitmap, LED 1 = 0x02 .. LED 4 = 0x10, then the blink timing of each LED),
-   sent as a HID SET_REPORT on the control endpoint like the PS3 does. */
+/* The DualShock 3 player LEDs: output report 1 as a HID SET_REPORT on the
+   control endpoint (wValue 0x0201). On the wire the data has no report ID
+   byte (48 bytes, as the USB Host Shield's PS3USB sends it): rumble off,
+   padding, the LED bitmap at byte 9 (LED 1 = 0x02 .. LED 4 = 0x10), then the
+   blink timing of each LED. With the ID byte in front, a genuine DS3 read the
+   bitmap one byte early and turned every LED off. */
 static void ds3_leds(UsbPad *p)
 {
 	static const unsigned char led[5] = { 0xff, 0x27, 0x10, 0x00, 0x32 }; /* steady on */
-	unsigned char r[36];
+	unsigned char r[48];
 	int i, rc;
 
 	memset(r, 0, sizeof r);
-	r[0] = 0x01;
-	r[1] = 0x01; /* as hid-sony's default report */
-	r[2] = 0xff; /* rumble: right duration, force 0, left duration, force 0 */
-	r[4] = 0xff;
-	r[10] = 0x02 << p->port;
+	r[1] = 0xff; /* rumble: right duration, force 0, left duration, force 0 */
+	r[3] = 0xff;
+	r[9] = 0x02 << p->port;
 	for (i = 0; i < 4; i++)
-		memcpy(r + 11 + 5 * i, led, sizeof led);
+		memcpy(r + 10 + 5 * i, led, sizeof led);
 	rc = ctrl(p->fd, 0x21, 0x09, 0x0201, p->ifnum, r, sizeof r);
-	/* Many DualShock 3 clones (hid-sony's SHANWAN quirk) take the report only
-	   on the interrupt OUT endpoint: send it there as well. */
-	if (p->epOut != 0) {
-		memcpy(p->out, r, sizeof r);
-		submit_out(p, sizeof r);
-	}
 	usb_log("%03d/%03d: DualShock 3 LED %d: %d (%s)", p->bus, p->dev, p->port + 1, rc,
 	    rc < 0 ? strerror(errno) : "ok");
 }

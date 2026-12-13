@@ -15,7 +15,7 @@
 #                          (docs/updating.md); make update-rollback / update-probe PS2=<ip>
 #   make release          pack the build as an update for PSBBN's own System Update, into build/ota/
 #                          (docs/ota.md); PUBLISH=1 also puts it on the branch ota for the console
-#   make ota-config PS2=<ip> [URL=...]  point the console's System Update at that update
+#   make ota-config PS2=<ip> [URL=...] [PROXY=host:port]  point the console's System Update at that update
 #   make ota-serve         serve the updates to the console over plain HTTP from this PC
 #   make ssh PS2=<ip>      build the SSH server (dropbear) and install and start it on the PS2 at <ip>
 #                          (docs/ssh.md); make ssh-build only builds it, into build/ssh/
@@ -101,7 +101,7 @@ release: build
 # Write the URL of the version list on the console (default: jsDelivr's copy of the branch ota);
 # OFF=1 removes it, so that the System Update asks the Definitive Patch's server again.
 ota-config: need-ps2
-	@.venv/bin/python tools/ota.py config $(PS2) $(URL) $(if $(OFF),--off)
+	@.venv/bin/python tools/ota.py config $(PS2) $(URL) $(if $(OFF),--off) $(if $(PROXY),--proxy $(PROXY))
 
 # Serve the branch ota to the console over plain HTTP (LOCAL=1: build/ota/ instead), on PORT=8080.
 ota-serve:

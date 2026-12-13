@@ -390,6 +390,13 @@ int sceHTTPLibStrcasesub(const char *s1, const char *s2);
 int sceHTTPLibStrsub(const char *s1, const char *s2);
 long long sceHTTPLibStrtodi(const char *p, const char **end);
 
+/* open-bn: send the HTTPS requests to one host through a plain HTTP proxy, as
+   "GET https://host/path HTTP/1.0" without TLS on the console's side (an
+   oldssl-proxy does the TLS that the console's SSL-C cannot); proxy is
+   "http://host:port/", 0 clears it. Used by System Update (natives_sysupdate.cpp). */
+void sceHTTPSetPlainProxy(const char *proxy, const char *host);
+int sceHTTPUsesPlainProxy(struct sceHTTPClient *conn);
+
 #ifdef __cplusplus
 }
 #endif

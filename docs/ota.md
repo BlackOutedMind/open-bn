@@ -8,7 +8,8 @@ installs it from that menu, with the drive left in the console.
 
 1. Install a `bn` that has this support on the console the usual way: `make build && make deploy
    PS2=<ip>` (docs/building.md).
-2. Point its System Update at this repository: `make ota-config PS2=<ip>`. That writes
+2. Point its System Update at this repository: `make ota-config PS2=<ip> PROXY=<host>:<port>`, with
+   an oldssl-proxy (see "Why a proxy" below); without `PROXY`, `make ota-config PS2=<ip>`. That writes
    `http://cdn.jsdelivr.net/gh/<owner>/<repo>@ota/bnversion.svr` (from the `origin` remote) to
    `/opt0/bn/sysconf/bnupdate.txt`. `URL=...` sets another URL, and `OFF=1` removes the file, so
    that the System Update uses the Definitive Patch's server again.
@@ -50,6 +51,17 @@ PC involved. Actions › OTA release › Run workflow starts one by hand, with r
 - The workflow and `make release PUBLISH=1` write the same branch: the last one wins.
 - The workflow needs Settings › Actions › General › Workflow permissions › "Read and write", or the
   push to `ota` is refused.
+
+## Why a proxy
+
+jsDelivr answers plain `http://` with a `301` redirect to `https://`, which the console's System
+Update does not follow ("failed to obtain the version"), and the console's own HTTPS stops at TLS
+1.0. With `PROXY=<host>:<port>`, `make ota-config` writes the `https://` jsDelivr URL and a line
+`proxy=<host>:<port>` to `/opt0/bn/sysconf/bnupdate.txt`. This `bn` then sends the requests of
+System Update for that host to the proxy in plain HTTP, as `GET https://cdn.jsdelivr.net/... HTTP/1.0`,
+and the proxy makes the TLS connection. An oldssl-proxy (ValdikSS, a Squid) accepts that; the CD
+lookup of the music channel uses it the same way (docs/cdinfo.md). Without a proxy, use
+`make ota-serve` below.
 
 ## Why jsDelivr, or a PC
 

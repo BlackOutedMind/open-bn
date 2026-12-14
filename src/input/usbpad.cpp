@@ -17,6 +17,7 @@
 
 #include "lib/resuid.h"
 #include "usbpad.h"
+#include "app/bnexec.h"
 
 /* usbdevfs of the 2.4 kernel (linux/usbdevice_fs.h). */
 struct UsbCtrl {
@@ -110,6 +111,7 @@ static const PadId s_ids[] = {
 #define MAX_PADS 4
 #define REPORT_MAX 64
 #define SCAN_FRAMES 120 /* about two seconds between looks for new pads */
+#define DS3_LED_AGAIN 100 /* reports (one or two seconds) before the DS3 LEDs are set again */
 #define MAX_ERRORS 30   /* failed reports in a row before a pad is dropped */
 
 struct UsbPad {
@@ -122,13 +124,15 @@ struct UsbPad {
 	int errors;
 	int reports; /* reports read, for the log */
 	int pending;     /* the IN URB is submitted */
+	int outPending;  /* the OUT URB is submitted */
 	UsbUrb urb;
 	unsigned char report[REPORT_MAX];
 	UsbUrb outUrb;
-	unsigned char out[32]; /* output report on the interrupt OUT endpoint */
+	unsigned char out[48]; /* output report on the interrupt OUT endpoint */
 	unsigned short buttons; /* active high */
 	unsigned char stick[4]; /* LX, LY, RX, RY, 128 = centre */
 	unsigned char l2, r2;   /* analogue triggers, 0..255 */
+	int home;               /* the PS / guide button is held */
 };
 
 #define LOG_FILE "/tmp/usbpad.log"
@@ -191,10 +195,13 @@ static void pad_close(UsbPad *p)
 		return;
 	if (p->pending)
 		ioctl(p->fd, USBDEVFS_DISCARDURB, &p->urb);
+	if (p->outPending)
+		ioctl(p->fd, USBDEVFS_DISCARDURB, &p->outUrb);
 	ioctl(p->fd, USBDEVFS_RELEASEINTERFACE, &p->ifnum);
 	close(p->fd);
 	p->fd = -1;
 	p->pending = 0;
+	p->outPending = 0;
 }
 
 static int submit_in(UsbPad *p)
@@ -228,6 +235,8 @@ static int ctrl(int fd, int type, int req, int value, int index, void *data, int
    skips the URB when it completes. */
 static void submit_out(UsbPad *p, int len)
 {
+	if (p->outPending)
+		return;
 	memset(&p->outUrb, 0, sizeof p->outUrb);
 	p->outUrb.type = URB_TYPE_BULK;
 	p->outUrb.endpoint = p->epOut;
@@ -236,24 +245,28 @@ static void submit_out(UsbPad *p, int len)
 	p->outUrb.usercontext = 0;
 	if (ioctl(p->fd, USBDEVFS_SUBMITURB, &p->outUrb) < 0)
 		usb_log("%03d/%03d: output report failed: %s", p->bus, p->dev, strerror(errno));
+	else
+		p->outPending = 1;
 }
 
-/* The DualShock 3 player LEDs: output report 1 (rumble off, then the LED
-   bitmap, LED 1 = 0x02 .. LED 4 = 0x10, then the blink timing of each LED),
-   sent as a HID SET_REPORT on the control endpoint like the PS3 does. */
+/* The DualShock 3 player LEDs: output report 1 as a HID SET_REPORT on the
+   control endpoint (wValue 0x0201). On the wire the data has no report ID
+   byte (48 bytes, as the USB Host Shield's PS3USB sends it): rumble off,
+   padding, the LED bitmap at byte 9 (LED 1 = 0x02 .. LED 4 = 0x10), then the
+   blink timing of each LED. With the ID byte in front, a genuine DS3 read the
+   bitmap one byte early and turned every LED off. */
 static void ds3_leds(UsbPad *p)
 {
 	static const unsigned char led[5] = { 0xff, 0x27, 0x10, 0x00, 0x32 }; /* steady on */
-	unsigned char r[36];
+	unsigned char r[48];
 	int i, rc;
 
 	memset(r, 0, sizeof r);
-	r[0] = 0x01;
-	r[2] = 0xff; /* rumble: right duration, force 0, left duration, force 0 */
-	r[4] = 0xff;
-	r[10] = 0x02 << p->port;
+	r[1] = 0xff; /* rumble: right duration, force 0, left duration, force 0 */
+	r[3] = 0xff;
+	r[9] = 0x02 << p->port;
 	for (i = 0; i < 4; i++)
-		memcpy(r + 11 + 5 * i, led, sizeof led);
+		memcpy(r + 10 + 5 * i, led, sizeof led);
 	rc = ctrl(p->fd, 0x21, 0x09, 0x0201, p->ifnum, r, sizeof r);
 	usb_log("%03d/%03d: DualShock 3 LED %d: %d (%s)", p->bus, p->dev, p->port + 1, rc,
 	    rc < 0 ? strerror(errno) : "ok");
@@ -276,10 +289,25 @@ static void ds4_lightbar(UsbPad *p)
 	usb_log("%03d/%03d: DualShock 4 light bar for player %d", p->bus, p->dev, p->port + 1);
 }
 
+/* Shows the player number of the PS2 port the pad is merged into: the
+   DualShock 3 LEDs, the DualShock 4 light bar, the Xbox 360 ring. */
+static void show_player(UsbPad *p)
+{
+	if (p->type == PAD_DS3) {
+		ds3_leds(p);
+	} else if (p->type == PAD_DS4 && p->epOut != 0) {
+		ds4_lightbar(p);
+	} else if (p->type == PAD_X360 && p->epOut != 0) {
+		p->out[0] = 0x01;
+		p->out[1] = 0x03;
+		p->out[2] = 0x06 + p->port; /* player 1..4 LED on */
+		submit_out(p, 3);
+	}
+}
+
 /* What starts a pad sending reports: the DualShock 3 waits for a request of
    its feature report 0xF2 (or a set of 0xF4); an Xbox 360 pad is told which
-   player LED to light, which some clones need first. Each pad then shows the
-   player number of the PS2 port it is merged into. */
+   player LED to light, which some clones need first. */
 static void pad_start(UsbPad *p)
 {
 	if (p->type == PAD_DS3) {
@@ -292,14 +320,30 @@ static void pad_start(UsbPad *p)
 
 		usb_log("%03d/%03d: DualShock 3 start: get 0xF2 %d (%s), set 0xF4 %d (%s)", p->bus, p->dev, r1,
 		    r1 < 0 ? strerror(e1) : "ok", r2, r2 < 0 ? strerror(errno) : "ok");
-		ds3_leds(p);
-	} else if (p->type == PAD_DS4 && p->epOut != 0) {
-		ds4_lightbar(p);
-	} else if (p->type == PAD_X360 && p->epOut != 0) {
-		p->out[0] = 0x01;
-		p->out[1] = 0x03;
-		p->out[2] = 0x06 + p->port; /* player 1..4 LED on */
-		submit_out(p, 3);
+	}
+	show_player(p);
+}
+
+static int pick_port(const UsbPad *self);
+
+/* Moves each USB pad to the port pick_port gives now (a pad was plugged in or
+   out of a PS2 port, or another USB pad left) and shows the new number. */
+static void reassign()
+{
+	int i, port;
+
+	for (i = 0; i < MAX_PADS; i++) {
+		UsbPad *p = &s_pads[i];
+
+		if (p->fd < 0)
+			continue;
+		port = pick_port(p);
+		if (port == p->port)
+			continue;
+		usb_log("%03d/%03d: moved from port %d to port %d", p->bus, p->dev, p->port + 1, port + 1);
+		p->port = port;
+		p->buttons = 0;
+		show_player(p);
 	}
 }
 
@@ -349,22 +393,39 @@ static int identify(UsbPad *p, const unsigned char *d, int len)
 	return 1;
 }
 
-/* The PS2 port (0 or 1, the two pads bn reads) for a new pad: the first one
-   no other USB pad uses, else port 0. */
+/* The PS2 port (0 or 1, the two pads bn reads) for a USB pad: the first one
+   with neither a pad plugged in nor another USB pad, else the first without
+   another USB pad, else port 0. */
 #define PS2_PORTS 2
+
+static int s_portPad[PS2_PORTS]; /* a pad is plugged in the port (mypad.cpp) */
+
+void UsbPad_SetPortPad(int port, int present)
+{
+	if (port >= 0 && port < PS2_PORTS)
+		s_portPad[port] = present;
+}
+
+static int usb_port_used(const UsbPad *self, int port)
+{
+	int i;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (&s_pads[i] != self && s_pads[i].fd >= 0 && s_pads[i].port == port)
+			return 1;
+	return 0;
+}
 
 static int pick_port(const UsbPad *self)
 {
-	int port, i, used;
+	int port;
 
-	for (port = 0; port < PS2_PORTS; port++) {
-		used = 0;
-		for (i = 0; i < MAX_PADS; i++)
-			if (&s_pads[i] != self && s_pads[i].fd >= 0 && s_pads[i].port == port)
-				used = 1;
-		if (!used)
+	for (port = 0; port < PS2_PORTS; port++)
+		if (!s_portPad[port] && !usb_port_used(self, port))
 			return port;
-	}
+	for (port = 0; port < PS2_PORTS; port++)
+		if (!usb_port_used(self, port))
+			return port;
 	return 0;
 }
 
@@ -431,6 +492,7 @@ static void open_pad(int bus, int dev)
 	p->bus = bus;
 	p->dev = dev;
 	p->pending = 0;
+	p->outPending = 0;
 	if (!identify(p, desc, len) || !claim(p)) {
 		close(p->fd);
 		p->fd = -1;
@@ -442,6 +504,7 @@ static void open_pad(int bus, int dev)
 	p->buttons = 0;
 	p->stick[0] = p->stick[1] = p->stick[2] = p->stick[3] = 128;
 	p->l2 = p->r2 = 0;
+	p->home = 0;
 	usb_log("%03d/%03d: pad type %d, interface %d, in 0x%02x, out 0x%02x, port %d", bus, dev, p->type, p->ifnum,
 	    p->epIn, p->epOut, p->port);
 	pad_start(p);
@@ -541,6 +604,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		if (len < 10 || r[0] != 0x01)
 			return;
 		p->buttons = r[2] | (r[3] << 8);
+		p->home = r[4] & 0x01;
 		p->stick[0] = r[6];
 		p->stick[1] = r[7];
 		p->stick[2] = r[8];
@@ -552,6 +616,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		if (len < 10 || r[0] != 0x01)
 			return;
 		sony_buttons(p, r[5], r[6]);
+		p->home = r[7] & 0x01;
 		p->stick[0] = r[1];
 		p->stick[1] = r[2];
 		p->stick[2] = r[3];
@@ -563,6 +628,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		if (len < 10 || r[0] != 0x01)
 			return;
 		sony_buttons(p, r[8], r[9]);
+		p->home = len > 10 && (r[10] & 0x01);
 		p->stick[0] = r[1];
 		p->stick[1] = r[2];
 		p->stick[2] = r[3];
@@ -591,6 +657,7 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 			p->buttons |= B_L3;
 		if (r[2] & 0x80)
 			p->buttons |= B_R3;
+		p->home = (r[3] & 0x04) != 0; /* guide */
 		if (r[3] & 0x01)
 			p->buttons |= B_L1;
 		if (r[3] & 0x02)
@@ -629,8 +696,14 @@ static void reap(UsbPad *p)
 			}
 			return;
 		}
+		if (done == &p->outUrb) { /* the LED request */
+			p->outPending = 0;
+			if (p->outUrb.status != 0)
+				usb_log("%03d/%03d: output report: status %d", p->bus, p->dev, p->outUrb.status);
+			continue;
+		}
 		if (done != &p->urb)
-			continue; /* the LED request */
+			continue;
 		p->pending = 0;
 		if (p->urb.status == 0 && p->urb.actual_length > 0) {
 			if (p->reports < 3) {
@@ -644,6 +717,11 @@ static void reap(UsbPad *p)
 			}
 			p->reports++;
 			parse(p, p->report, p->urb.actual_length);
+			/* A DualShock 3 can drop the LED report sent right after it starts
+			   (seen on hardware: the request succeeds, the LEDs go dark): send it
+			   again once the pad has been reporting for a moment. */
+			if (p->type == PAD_DS3 && (p->reports == DS3_LED_AGAIN || p->reports == 10 * DS3_LED_AGAIN))
+				ds3_leds(p);
 			p->errors = 0;
 		} else {
 			usb_log("%03d/%03d: read failed: status %d, length %d", p->bus, p->dev, p->urb.status,
@@ -665,6 +743,30 @@ static void reap(UsbPad *p)
 	}
 }
 
+/* Holding the PS button (the guide button of an Xbox 360 pad) for about a
+   second restarts the console, as the PSBBN menu's restart does: like the
+   reset button. The hold keeps a knock on the button from restarting it. */
+#define HOME_FRAMES 60
+
+static int s_homeFrames;
+
+static void check_home()
+{
+	int i, held = 0;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (s_pads[i].fd >= 0 && s_pads[i].home)
+			held = 1;
+	if (!held) {
+		s_homeFrames = 0;
+		return;
+	}
+	if (++s_homeFrames == HOME_FRAMES) {
+		usb_log("PS button held: restart");
+		bnArmReboot();
+	}
+}
+
 void UsbPad_Poll()
 {
 	int i;
@@ -678,10 +780,12 @@ void UsbPad_Poll()
 	if (++s_frames >= SCAN_FRAMES) {
 		s_frames = 0;
 		scan();
+		reassign();
 	}
 	for (i = 0; i < MAX_PADS; i++)
 		if (s_pads[i].fd >= 0)
 			reap(&s_pads[i]);
+	check_home();
 }
 
 /* A stick far enough from the centre to count: smaller moves are noise. */

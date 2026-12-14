@@ -39,9 +39,10 @@ static int open_as_root(const char *path, int flags)
 /* The confirm button is the "enter" of [pad] in system.ini, set in the
    System Settings (SysOption.getPadEnter(): 1 when cross confirms); a
    language pack without the Controller group in the System Settings cannot
-   change it, and it stays circle. This file overrides the setting by its
-   first character, for the pads, the remote and the button names on the
-   screen alike: '0' circle confirms; '1' cross confirms; '2' cross confirms,
+   change it, and it stays circle. This file overrides the setting for the
+   pads (not the remote, nor the button names on the screen, which such a
+   language pack already draws for cross) by its first character: '0' circle
+   confirms; '1' cross confirms; '2' cross confirms,
    except for a pad that claims a pressure mode but refuses it: the 8BitDo
    Retro Receiver for PS in its default, white LED mode, which already sends
    cross and circle swapped. Without the file the setting decides, with that
@@ -66,19 +67,6 @@ static int swap_file()
 		s_swapFile = c == '0' || c == '1' || c == '2' ? c : 0;
 	}
 	return s_swapFile;
-}
-
-/* The confirm button the System Settings give (1 cross), or that of
-   PAD_SWAP_FILE when there is one; syscnf.cpp sets SysOption with it. */
-int padEnterOverride(int setting)
-{
-	int f = swap_file();
-
-	if (f == '0')
-		return 0;
-	if (f == '1' || f == '2')
-		return 1;
-	return setting;
 }
 
 /* 1 when cross confirms and circle goes back, 0 for circle, 2 for 1 with the

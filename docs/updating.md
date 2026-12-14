@@ -68,8 +68,9 @@ For each `__linux.N` partition in the packages, on the console:
   PC installer adds it (cross for every language but Japanese) when it is missing; after an update
   through this tool, set it once in the System Settings instead. Without the Controller group in
   the System Settings (an older language pack), write `2` in `/opt0/bn/sysconf/padswap`: cross
-  confirms for the pads, the remote and the button names on the screen (`1` the same without the
-  exception for the 8BitDo receiver's white mode, `0` circle); the file wins over the setting.
+  confirms on the pads (`1` the same without the exception for the 8BitDo receiver's white mode,
+  `0` circle); the file wins over the setting for the pads only, since such a language pack already
+  names cross as the confirm button on screen.
 
 - Files for the PFS partitions (`__system`, `__sysconf`, `__contents`, `__common`), such as the
   kernel in `__system/p2lboot/vmlinux` or OSDMenu, cannot be written from PSBBN's Linux. They

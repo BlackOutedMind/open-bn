@@ -8,6 +8,8 @@ The targets are bn, the modules it loads with dlopen from /opt0/bn/modules/ (eve
 config/modules/<name>/ with a units.txt is one) and script, the scripts of the pages. Without
 TARGET all of them are built.
 
+0. Version: build/gen/openbn_version.h, the version of this build that System Settings shows
+   (tools/version.py).
 1. Assets: every row of config/assets.txt is cut from orig/bn-jpn.elf into assets/<file>, as the
    body of a C initializer that a source #includes. They are never committed.
 2. Units: every unit of config/units.txt is compiled with Sony gcc 2.95.2 (-O2 plus the flags of
@@ -44,6 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from fetch import DP, GCCLIB  # noqa: E402
+import version  # noqa: E402
 
 ORIG = 'orig/bn-jpn.elf'
 ORIG_SHA1 = '0bb9908a1d423edc77d116514003866898e5cf6b'
@@ -434,6 +437,8 @@ def main():
     for t, units in work:
         if not units:
             fail(f'{t.units} has no units')
+    if any(t.is_bn for t in tgts):
+        print(f'version    {version.update()}')
     if '--no-assets' not in args and any(t.is_bn for t in tgts):
         n = assets()
         print(f'assets     {n} written' if n else 'assets     up to date')

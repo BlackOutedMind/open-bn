@@ -22,9 +22,15 @@ make release PUBLISH=1               # build, pack into build/ota/, push to the 
 
 Then on the console: Utility › System Update. It shows the notes (`NOTES=<file>`, in place of
 Sony's license agreement), downloads the update, installs it and restarts. `VERSION=<name>` names
-the release (default `OPENBN-<UTC date>.<time>-<commit>`). The console compares it with the first
-line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told it is
-up to date.
+the release (default: the version of the build, `OPENBN-<UTC date>.<time>-<commit>` from the date
+and hash of the commit, with `-dirty` when tracked files were changed). The console compares it with
+the first line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told
+it is up to date. Every build of a commit has the same version, so a commit is released once.
+
+`bn` shows the version it was built as in System Settings › Console, as the last item, Custom
+Version (`tools/version.py` writes it into `build/gen/openbn_version.h` at each `make build`,
+`VERSION=<name>` included). It is the version of the `bn` running, so it is right after a
+`make deploy` too, which does not change `bnversion.dat`.
 
 System Update says the console is up to date when the release served is the one it already has: a new
 `make build` is only offered once `make release` packs it (with `PUBLISH=1` for jsDelivr and for

@@ -30,6 +30,7 @@
 #include <linux/rtc.h>
 #include <sys/time.h>
 #include "bntime.h"
+#include "openbn_version.h" /* build/gen/, tools/version.py */
 #include "thread/thposixthread.h"
 #include "thread/thjob.h"
 
@@ -1397,6 +1398,22 @@ static cell AMX_NATIVE_CALL n_sverGetModelName(AMX *amx, cell *params)
 	return 0;
 }
 
+/* sverGetCustomVer(version[]): the version of this build of open-bn (OPENBN_VERSION, tools/version.py). */
+static cell AMX_NATIVE_CALL n_sverGetCustomVer(AMX *amx, cell *params)
+{
+	cell *cptr;
+	int len = strlen(OPENBN_VERSION);
+
+	if (!amx_addr_ok(amx, params[1], len + params[1])) {
+		cout << "\nERROR : memory access violation" << " line=(" << amx->curline << ")" << endl;
+		amx_RaiseError(amx, 5);
+		return 0;
+	}
+	amx_GetAddr(amx, params[1], &cptr);
+	amx_SetString(cptr, (char *)OPENBN_VERSION, 1);
+	return 0;
+}
+
 static int cnf_parseVersion(char *s, int *maj, int *min);
 static int cnf_cmpVersion(int aMaj, int aMin, int bMaj, int bMin);
 
@@ -2102,6 +2119,7 @@ AMX_NATIVE_INFO smallext_syscnf[] = {
 	{ "sverGetRB", n_sverGetRB },
 	{ "sverGetDVDVer", n_sverGetDVDVer },
 	{ "sverGetMACAddr", n_sverGetMACAddr },
+	{ "sverGetCustomVer", n_sverGetCustomVer },
 	{ "scnfSetDateTime", n_scnfSetDateTime },
 	{ "scnfSetSystemOption", n_scnfSetSystemOption },
 	{ "scnfSync", n_scnfSync },

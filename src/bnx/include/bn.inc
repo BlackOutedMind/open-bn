@@ -731,6 +731,8 @@ native svdatStringCutByte(max_bytes, const src[], dest[], maxlength);
 /* Strips the leading and trailing spaces of src. */
 native svdatStrTrmSpc(const src[], dest[], maxlength);
 native svdatSync(&percent, &status, job);
+/* The version of this build of open-bn (tools/version.py), packed. */
+native sverGetCustomVer(version[]);
 native sverGetDVDVer(version[]);
 native sverGetMACAddr(address[]);
 native sverGetModelName(name[]);

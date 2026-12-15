@@ -32,7 +32,8 @@ Cover Art Archive: `https://coverartarchive.org/release/<release id>/front-250`,
 archive.org. `bn` fetches both over TLS 1.2 itself (`src/http/brtls.c`, the TLS of System Update; each
 handshake is a line of `/tmp/https.log`), or through the proxy of line 4 below when one is set. The cover is saved as
 `/opt0/bn/cddb/<disc id>.jpg`, next to the names, and the release id as a `# MBRELEASE=` line of the names, so
-a disc seen before gets its cover later without a new lookup. The music page of the CD shows it in the jacket
+a disc seen before gets its cover later without a new lookup. Names saved without a release id (saved before
+covers existed, or found on gnudb) are looked up on MusicBrainz once more to get one. The music page of the CD shows it in the jacket
 panel (the 256 pixel image on the left) in place of the default icon.
 
 When the CD is ripped, the cover is copied into the folder of the new album as `cover.jpg`, and the page of

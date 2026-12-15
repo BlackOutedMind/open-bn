@@ -1211,6 +1211,38 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	return CDINFO_FOUND;
 }
 
+/* 1 when the cover of disc discid is saved. */
+static int cover_cached(const char *discid)
+{
+	char path[64];
+	struct stat st;
+
+	cover_path(discid, path, sizeof(path));
+	return stat(path, &st) == 0 && st.st_size > 0;
+}
+
+/* Finds the MusicBrainz release of a disc whose saved names have none, and saves the names found there in their
+   place (r keeps the names it has when the disc is not found). */
+static void cache_add_mbid(const CdInfoToc *toc, CdInfoResult *r, char *reply, const char *mburl)
+{
+	CdInfoResult *found = (CdInfoResult *)malloc(sizeof(CdInfoResult));
+	char *xmcd = (char *)malloc(CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024);
+
+	if (found != 0 && xmcd != 0) {
+		cdinfo_log("cdinfo: %s saved without a MusicBrainz release, looking it up", r->discid, 0);
+		memcpy(found, r, sizeof(CdInfoResult));
+		/* parse_xmcd cuts the text into lines, so it is saved first (a release found always has a title) */
+		if (mb_lookup(toc, found, reply, mburl, xmcd, CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024) == CDINFO_FOUND
+		    && found->mbid[0] != 0) {
+			write_cache(r->discid, xmcd, strlen(xmcd));
+			if (parse_xmcd(xmcd, found) == 0)
+				memcpy(r, found, sizeof(CdInfoResult));
+		}
+	}
+	free(found);
+	free(xmcd);
+}
+
 /* Looks the disc up: cache first, then MusicBrainz, then the CDDB server. */
 static int cdinfo_lookup(CdInfoResult *r, char *reply)
 {
@@ -1235,6 +1267,10 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0) {
 		read_mbid(reply, r->mbid, sizeof(r->mbid));
 		if (parse_xmcd(reply, r) == 0) {
+			/* names saved before covers existed, or found on gnudb, have no release: look the disc up on
+			   MusicBrainz once more for it, and keep the names saved when it is not found there */
+			if (r->mbid[0] == 0 && mburl[0] != '0' && !cover_cached(r->discid))
+				cache_add_mbid(&toc, r, reply, mburl);
 			r->cover = fetch_cover(r->discid, r->mbid);
 			return CDINFO_FOUND;
 		}

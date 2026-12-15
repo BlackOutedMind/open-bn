@@ -30,6 +30,7 @@
 #include "app/jobinit2.h"
 #include "fs/bbmount.h"
 #include "chloe/chloe.h"
+#include "lib/resuid.h"
 
 static inline StringUtil bn_mid(const string &s, int pos, int n)
 {
@@ -502,8 +503,21 @@ static void bn_do_reboot(void)
 	ChloeObj ctx;
 	int size;
 	void *buf;
+	uid_t r = (uid_t)-1, e = (uid_t)-1, s = (uid_t)-1;
+	FILE *log;
 
+	/* bn runs with the effective uid 500: /dev/hda, /dev/akmem and
+	   /sbin/reboot need root. */
+	if (getresuid(&r, &e, &s) == 0)
+		setresuid(0, 0, 0);
 	buf = ChloeBanana("/dev/hda", &size);
+	log = fopen("/tmp/reboot.log", "w");
+	if (log != 0) {
+		fprintf(log, "uid %d/%d/%d -> euid %d, /dev/hda blob %s (%d bytes), %d slots\n", (int)r, (int)e, (int)s,
+		    (int)geteuid(), buf != 0 ? "loaded" : "missing", buf != 0 ? size : 0, g_dlSlotCount);
+		fclose(log);
+	}
+	sync();
 	if (buf != 0) {
 		ChloeRings(&ctx, 0x2000000);
 		ChloePeach(&ctx, g_dlSlotCount, (int)g_dlSlotPtr);

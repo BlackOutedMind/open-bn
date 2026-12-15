@@ -194,6 +194,22 @@ static volatile int s_restartRequested;
 #define RESTART_POLL_FRAMES 30
 static int s_restartPoll;
 
+/* Removes RESTART_REQUEST_FILE (0 when done). bn runs with euid 500
+   (dropToUid), which cannot remove a file of root's /var/run, so it takes
+   root back for the unlink, as bnapp.cpp's becomeRoot does. */
+static int takeRestartRequest()
+{
+	uid_t r, e, s;
+	int rc;
+
+	if (getresuid(&r, &e, &s) != 0)
+		return unlink(RESTART_REQUEST_FILE);
+	setresuid(r, 0, s);
+	rc = unlink(RESTART_REQUEST_FILE);
+	setresuid(r, e, s);
+	return rc;
+}
+
 /* Clears the screen and hides the cursor on /dev/console and sets its mode
    (KDSETMODE: graphics when mode == 0, text otherwise), then does the same on
    /dev/tty<launcher_vt>. */
@@ -573,7 +589,7 @@ static void appFrameLoop()
 
 		if (++s_restartPoll >= RESTART_POLL_FRAMES) {
 			s_restartPoll = 0;
-			if (access(RESTART_REQUEST_FILE, F_OK) == 0 && unlink(RESTART_REQUEST_FILE) == 0)
+			if (access(RESTART_REQUEST_FILE, F_OK) == 0 && takeRestartRequest() == 0)
 				s_restartRequested = 1;
 		}
 		if (s_restartRequested) {

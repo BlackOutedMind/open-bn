@@ -701,6 +701,9 @@ int TextIM::Open(Object *obj, void (*notify)(bool, const string &), int kind, in
 		g_openFlag = 0;
 		TextIM_SkbOpen(&g_list, 0, g_listPtr);
 	}
+	/* open-bn: Sony's international keyboard set (as kind 7) for every field: ABC/QWERTY
+	   and numbers/symbols on the mode bar, a Japanese keyboard (0) asked for opens ABC */
+	TextIM_SetKbdCombinationType(1);
 	mode = 0;
 
 	switch (kind) {

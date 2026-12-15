@@ -4,9 +4,9 @@
 Usage: python3 tools/version.py        writes build/gen/openbn_version.h and build/version.txt
                                        (only when the version changed) and prints the version
 
-The version is $OPENBN_VERSION when it is set, otherwise openbn-<yyyymmdd>.<n>: the UTC date of the
-commit checked out, and n, the number of commits of that date up to it on its first-parent line (so
-the first commit of a day is .1, the next .2), with -dirty when tracked files were changed since. It
+The version is $OPENBN_VERSION when it is set, otherwise openbn-<yyyymmdd>.<x>: the UTC date of the
+commit checked out, and x, its number among the commits of that date on its first-parent line, in
+letters (the first commit of a day is .a, the next .b, then .z, .aa, .ab...), with -dirty when tracked files were changed since. It
 is the same for every build of a commit, so make release (tools/ota.py) uses it as the version of the
 update and the console shows the version of the System Update it installed. Counting needs the
 history of the day: CI checks out the whole history (.github/workflows/ota.yml).
@@ -30,8 +30,17 @@ def git(*args):
                           capture_output=True).stdout.strip()
 
 
+def letters(n):
+    """1 -> a, 26 -> z, 27 -> aa, ... (as spreadsheet columns, in lower case)."""
+    out = ''
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        out = chr(ord('a') + r) + out
+    return out
+
+
 def from_git():
-    """openbn-<yyyymmdd>.<n>[-dirty], or None without git."""
+    """openbn-<yyyymmdd>.<x>[-dirty], or None without git."""
     try:
         dates = git('log', '--first-parent', '--date=format-local:%Y%m%d', '--format=%cd', 'HEAD').split()
         dirty = git('status', '--porcelain', '--untracked-files=no')
@@ -42,7 +51,7 @@ def from_git():
     n = 0
     while n < len(dates) and dates[n] == dates[0]:
         n += 1
-    return f'openbn-{dates[0]}.{n}' + ('-dirty' if dirty else '')
+    return f'openbn-{dates[0]}.{letters(n)}' + ('-dirty' if dirty else '')
 
 
 def current():

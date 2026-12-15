@@ -31,6 +31,7 @@
 #include <sys/time.h>
 #include "bntime.h"
 #include "openbn_version.h" /* build/gen/, tools/version.py */
+#include "input/mypad.h"
 #include "thread/thposixthread.h"
 #include "thread/thjob.h"
 
@@ -1414,6 +1415,18 @@ static cell AMX_NATIVE_CALL n_sverGetCustomVer(AMX *amx, cell *params)
 	return 0;
 }
 
+/* padGetConfirm(): the confirm button of the pads, 1 cross, 0 circle (mypad.cpp). */
+static cell AMX_NATIVE_CALL n_padGetConfirm(AMX *amx, cell *params)
+{
+	return myPadGetConfirm();
+}
+
+/* padSetConfirm(cross): sets it (/opt0/bn/sysconf/padswap); 0 or -1. */
+static cell AMX_NATIVE_CALL n_padSetConfirm(AMX *amx, cell *params)
+{
+	return myPadSetConfirm(params[1]);
+}
+
 static int cnf_parseVersion(char *s, int *maj, int *min);
 static int cnf_cmpVersion(int aMaj, int aMin, int bMaj, int bMin);
 
@@ -2120,6 +2133,8 @@ AMX_NATIVE_INFO smallext_syscnf[] = {
 	{ "sverGetDVDVer", n_sverGetDVDVer },
 	{ "sverGetMACAddr", n_sverGetMACAddr },
 	{ "sverGetCustomVer", n_sverGetCustomVer },
+	{ "padGetConfirm", n_padGetConfirm },
+	{ "padSetConfirm", n_padSetConfirm },
 	{ "scnfSetDateTime", n_scnfSetDateTime },
 	{ "scnfSetSystemOption", n_scnfSetSystemOption },
 	{ "scnfSync", n_scnfSync },

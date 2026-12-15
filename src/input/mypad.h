@@ -105,6 +105,10 @@ public:
 	/* 0x180 */ int m_toggle;
 };
 
+/* The confirm button of the pads (PAD_SWAP_FILE, mypad.cpp): 1 cross, 0 circle. */
+int myPadGetConfirm();
+int myPadSetConfirm(int cross);
+
 /* The pads of port 0 and port 1 (jobinit2.cpp); 0 when not opened. */
 extern myPad *pPad0;
 extern myPad *pPad1;

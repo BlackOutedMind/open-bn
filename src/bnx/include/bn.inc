@@ -733,6 +733,9 @@ native svdatStrTrmSpc(const src[], dest[], maxlength);
 native svdatSync(&percent, &status, job);
 /* The version of this build of open-bn (tools/version.py), packed. */
 native sverGetCustomVer(version[]);
+/* The confirm button of the pads (/opt0/bn/sysconf/padswap): 1 cross, 0 circle; set returns 0 or -1. */
+native padGetConfirm();
+native padSetConfirm(cross);
 native sverGetDVDVer(version[]);
 native sverGetMACAddr(address[]);
 native sverGetModelName(name[]);

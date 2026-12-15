@@ -22,9 +22,10 @@ make release PUBLISH=1               # build, pack into build/ota/, push to the 
 
 Then on the console: Utility › System Update. It shows the notes (`NOTES=<file>`, in place of
 Sony's license agreement), downloads the update, installs it and restarts. `VERSION=<name>` names
-the release (default: the version of the build, `openbn-<yyyymmdd>.<x>`: the UTC date of the commit
-and its number among the commits of that day on `main` in letters, `.a` for the first, then `.b`; `-dirty` is added when
-tracked files were changed). The console compares it with
+the release (default: the version of the build, `<Definitive Patch version>-CUSTOM.<x>`, e.g.
+`5.1.0-CUSTOM.a`: the release of the Definitive Patch this fork follows, from `config/dp-version`, and
+the number in letters of the commit on `main` since that file last changed, `.a` for the first, then
+`.b`; `-dirty` is added when tracked files were changed). The console compares it with
 the first line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told
 it is up to date. Every build of a commit has the same version, so a commit is released once.
 

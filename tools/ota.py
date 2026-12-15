@@ -15,17 +15,20 @@ release   packs what `make build` made (bn, the modules, the scripts, usbpad.o a
             tmversion.dat   no top menu packages
             bneura.txt      shown before the download, as Sony's license agreement was: the notes
           --publish puts build/ota/ alone on the branch `ota` of the repository (one commit,
-          pushed with --force: the branch only carries the latest release) and asks jsDelivr to
-          drop its copy, so that the console sees it at
-          http://cdn.jsdelivr.net/gh/OWNER/NAME@ota/bnversion.svr
+          pushed with --force: the branch only carries the latest release), so that the console sees
+          it at https://raw.githubusercontent.com/OWNER/NAME/ota/bnversion.svr (it also asks jsDelivr
+          to drop its copy, for consoles still pointed there)
 --branch B: the branch instead of `ota`, e.g. ota-pr-23, where CI publishes the build of pull
           request 23 (docs/ota.md, "Pull requests"); make ota-config BRANCH=ota-pr-23 points the
           console at it, and make ota-config without BRANCH back at main's releases.
-serve     a plain HTTP server for the console, which cannot speak the TLS of GitHub: every file
-          asked for is fetched from the branch `ota` on GitHub (--local: served from build/ota/)
+serve     a plain HTTP server for the console (a bn without TLS 1.2, before 5.1.0-CUSTOM with
+          src/http/brtls.c): every file asked for is fetched from the branch `ota` on GitHub
+          (--local: served from build/ota/)
 config    writes the URL of the version list on the console, in /opt0/bn/sysconf/bnupdate.txt,
-          which this bn reads before Sony's encrypted BNUPDATE (default: the jsDelivr URL);
-          --off removes it
+          which this bn reads before Sony's encrypted BNUPDATE (default:
+          https://raw.githubusercontent.com/OWNER/NAME/<branch>/bnversion.svr, fetched by bn itself
+          over TLS 1.2); --proxy HOST:PORT adds a proxy for it (only a bn without TLS 1.2 needs
+          one); --off removes it
 
 V defaults to the version of the build (tools/version.py: <Definitive Patch version>-CUSTOM.<x>, e.g. 5.1.0-CUSTOM.a,
 x counting the commits since config/dp-version changed), which bn shows in System Settings > Version Information; the installed version is the first line of
@@ -69,10 +72,6 @@ def repo_name(arg):
     if not m:
         sys.exit(f'error: origin ({url}) is not on GitHub: give --repo OWNER/NAME')
     return m.group(1)
-
-
-def jsdelivr_url(repo):
-    return f'http://cdn.jsdelivr.net/gh/{repo}@{BRANCH}/bnversion.svr'
 
 
 def raw_url(repo):
@@ -169,7 +168,7 @@ def publish_branch(version, repo):
             urllib.request.urlopen(f'https://purge.jsdelivr.net/gh/{repo}@{BRANCH}/{f}', timeout=30).read()
         except OSError as e:
             print(f'warning: jsDelivr purge of {f} failed ({e}): its copy may stay old for up to 12 hours')
-    print(f'url        {jsdelivr_url(repo)}')
+    print(f'url        {raw_url(repo)}')
 
 
 class Relay(http.server.BaseHTTPRequestHandler):
@@ -290,17 +289,14 @@ def main():
         sys.exit('error: config HOST [URL | --off] [--proxy HOST:PORT] (and make venv for telnetlib3)')
     if proxy is not None and not re.match(r'^[A-Za-z0-9.-]+:[0-9]+$', proxy):
         sys.exit(f'error: --proxy {proxy}: give HOST:PORT of the proxy (an oldssl-proxy, docs/ota.md)')
-    # jsDelivr answers plain HTTP with a redirect to HTTPS, which the console cannot follow. Through a
-    # proxy that does the TLS, GitHub's own raw URL: jsDelivr's has an "@" (repo@branch), which the
-    # console's URL parser takes for the end of a user name
-    default = raw_url(repo_name(repo)) if proxy else jsdelivr_url(repo_name(repo))
+    # GitHub's own raw URL over HTTPS: this bn speaks TLS 1.2 (src/http/brtls.c). jsDelivr's URL has
+    # an "@" (repo@branch), which the console's URL parser takes for the end of a user name
+    default = raw_url(repo_name(repo))
     url = None if '--off' in args else (hosts[1] if len(hosts) > 1 else default)
     if url is not None and not re.match(r'^https?://[^\s\']+$', url):
         sys.exit(f'error: {url}: not an http:// or https:// URL')
     if url is not None and '@' in url.split('://', 1)[1].split('?')[0]:
         sys.exit(f'error: {url}: the console reads the text before an "@" as a user name (use the raw.githubusercontent.com URL)')
-    if url is not None and url.startswith('https://') and not proxy:
-        sys.exit(f'error: {url}: the console cannot fetch https:// itself (TLS 1.0): add PROXY=<host>:<port>')
     try:
         return asyncio.run(config_async(hosts[0], url, proxy))
     except (OSError, asyncio.IncompleteReadError) + deploy._ps2.TIMEOUTS as e:

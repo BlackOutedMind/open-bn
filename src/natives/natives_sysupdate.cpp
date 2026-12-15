@@ -709,8 +709,38 @@ static int ReadPlainUrlFile(char *buf, int max)
 	return n;
 }
 
+/*
+ * open-bn: writes the decoded text of /opt0/bn/sysconf/BNUPDATE (the Definitive Patch's update server) to
+ * /tmp/bnupdate.log, also when bnupdate.txt is used, so that its server can be looked at.
+ */
+static void LogBnupdate()
+{
+	static char buf[1024];
+	unsigned int len = 0;
+	int fd = open("/opt0/bn/sysconf/BNUPDATE", O_RDONLY);
+	int size;
+	FILE *log;
+
+	if (fd < 0)
+		return;
+	size = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (size <= 0)
+		return;
+	Script__Abort(size, buf, (int *)&len);
+	if (len >= sizeof(buf))
+		return;
+	buf[len] = 0;
+	log = fopen("/tmp/bnupdate.log", "w");
+	if (log) {
+		fprintf(log, "%s\n", buf);
+		fclose(log);
+	}
+}
+
 static cell AMX_NATIVE_CALL n_sysUpdateGetUrl(AMX *amx, cell *params)
 {
+	LogBnupdate();
 	static char s_urlBuf[1024];
 	cell *cptr;
 	unsigned int len;

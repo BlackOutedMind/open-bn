@@ -1,7 +1,8 @@
 # Compilation units of bn, in link order. Format (separator |):
 #   <source> | <cflags> | <asflags>
 # cflags are added to -O2 (a later -O overrides it); the flags are those of Sony's build of each
-# unit. A new unit goes next to the code it works with.
+# unit. A new unit goes next to the code it works with. A <source> with * is a glob (** = any
+# depth): one unit per match, in name order.
 src/app/commandhandler.cpp | -fno-exceptions -DNDEBUG
 src/input/irrm.cpp | -fno-exceptions
 src/script/scenewindow.cpp | -Iref/small-fmt6 -DSN_TARGET_PS2 -fno-exceptions -DNDEBUG
@@ -626,6 +627,9 @@ src/http/httpmd5.c
 src/http/scehttpredirect.c
 src/http/scehttp_mem.c | -fno-common
 src/http/scehttps.c | -Iref/sslc-2.1.0/crypto -Iref/sslc-2.1.0/include -Iref/rcom-1.1.0
+# open-bn: TLS 1.2 on BearSSL 0.6 for sceHTTPSOpen (ref/README.md)
+src/http/brtls.c | -Iref/bearssl-0.6/inc
+ref/bearssl-0.6/src/**/*.c | -Iref/bearssl-0.6/inc -Iref/bearssl-0.6/src -DBR_USE_URANDOM=1 -DBR_USE_UNIX_TIME=1
 src/http/scebase64.c
 ref/rcom-1.1.0/cert.c | -Iref/rcom-1.1.0 -Iref/sslc-2.1.0/crypto -Iref/sslc-2.1.0/include -O0 -g | -g2
 ref/rcom-1.1.0/cert_oid.c | -Iref/rcom-1.1.0 -O0 -g | -g2

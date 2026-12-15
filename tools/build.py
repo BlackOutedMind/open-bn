@@ -34,6 +34,7 @@ libraries, as bn's dlopen requires.
 commit, which uses the assets of this checkout). Sources, configuration and outputs are relative to
 the current directory; the toolchain and the kit are those of this checkout.
 """
+import glob
 import hashlib
 import os
 import re
@@ -155,6 +156,12 @@ def read_units(path=UNITS):
     units = []
     for f in rows(path):
         f += ['', '']
+        if '*' in f[0]:  # a glob (** = any depth): every match, in name order
+            srcs = sorted(glob.glob(f[0], recursive=True))
+            if not srcs:
+                fail(f'{path}: {f[0]} matches nothing')
+            units += [(s, f[1], f[2]) for s in srcs]
+            continue
         if not os.path.exists(f[0]):
             fail(f'{path}: {f[0]} does not exist')
         units.append((f[0], f[1], f[2]))

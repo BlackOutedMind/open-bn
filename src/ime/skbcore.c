@@ -1276,9 +1276,7 @@ void skbcore_move_cursor(SkbKey *k, int dx, int dy)
 	k->repeatCt = 0;
 }
 
-/* open-bn: R2 was pressed with Triangle (symbols), so its release does not toggle caps;
-   Triangle was pressed with R2, so its repeats type no space. */
-static int g_r2Chord;
+/* open-bn: Triangle was pressed with L2 (symbols), so its repeats type no space. */
 static int g_triangleChord;
 
 /* Cursor left or right (FEP_KEY_LEFT or FEP_KEY_RIGHT) on the key row `code`. */
@@ -1303,7 +1301,7 @@ static void skbcore_pad_cursor(SkbKey *k, int code, int key, int press, int repe
  * into actions on the special rows of the keyboard. cur is the buttons held.
  *
  * open-bn: the buttons of the PS4's keyboard: L1/R1 move the cursor, R2 toggles caps,
- * R2+Triangle switches to the numbers and symbols and back, L2 is Shift while held,
+ * L2+Triangle switches to the numbers and symbols and back, L2 is Shift while held,
  * Triangle space, Square backspace (Sony's: R1 Shift, L2/R2 cursor). L1, R1, L2 and
  * R2 reach here together with one other button (textim_send_key).
  */
@@ -1327,14 +1325,9 @@ void skbcore_updatepad_common(SkbKey *k, int cur, int press, int repeat, int rel
 	skbcore_pad_cursor(k, SKB_CODE_LEFT, FEP_KEY_LEFT, press, repeat, release, TEXTIM_PAD_L1);
 	skbcore_pad_cursor(k, SKB_CODE_RIGHT, FEP_KEY_RIGHT, press, repeat, release, TEXTIM_PAD_R1);
 
-	if (press & TEXTIM_PAD_R2)
-		g_r2Chord = 0;
-	if (release & TEXTIM_PAD_R2) {
-		if (!g_r2Chord) {
-			textimsub_sound(TEXTIM_SE_KEY);
-			skbcore_push_shift(k, 1);
-		}
-		g_r2Chord = 0;
+	if (press & TEXTIM_PAD_R2) {
+		textimsub_sound(TEXTIM_SE_KEY);
+		skbcore_push_shift(k, 1);
 	}
 
 	pressTriangle = press & TEXTIM_PAD_TRIANGLE;
@@ -1346,10 +1339,9 @@ void skbcore_updatepad_common(SkbKey *k, int cur, int press, int repeat, int rel
 	pressSelect = press & TEXTIM_PAD_SELECT;
 
 	if (pressTriangle)
-		g_triangleChord = (cur & TEXTIM_PAD_R2) != 0;
+		g_triangleChord = (cur & TEXTIM_PAD_L2) != 0;
 	if (g_triangleChord) {
 		if (pressTriangle) {
-			g_r2Chord = 1;
 			k->repeatCt = 0;
 			/* switches the keyboard: k is no longer the current one */
 			skbmain_symbols_toggle();

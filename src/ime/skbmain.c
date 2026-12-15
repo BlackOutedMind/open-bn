@@ -522,7 +522,7 @@ void skbmain_modebar_next(void)
 	}
 }
 
-/* open-bn: R2+Triangle: to the numbers and symbols keyboard (mode bar cell 3), and from
+/* open-bn: L2+Triangle: to the numbers and symbols keyboard (mode bar cell 3), and from
    it back to the keyboard it was opened from. */
 void skbmain_symbols_toggle(void)
 {

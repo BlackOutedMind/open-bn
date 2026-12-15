@@ -24,8 +24,8 @@ config    writes the URL of the version list on the console, in /opt0/bn/sysconf
           which this bn reads before Sony's encrypted BNUPDATE (default: the jsDelivr URL);
           --off removes it
 
-V defaults to the version of the build (tools/version.py: OPENBN-<UTC date>.<time>-<commit in letters>, from
-the commit), which bn shows in System Settings > Console; the installed version is the first line of
+V defaults to the version of the build (tools/version.py: openbn-<yyyymmdd>.<n>, the n-th commit of
+that UTC date), which bn shows in System Settings > Version Information; the installed version is the first line of
 /opt0/bn/sysconf/bnversion.dat, which each update writes (and make rollback puts back).
 """
 import asyncio

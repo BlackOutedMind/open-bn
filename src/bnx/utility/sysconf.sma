@@ -385,7 +385,9 @@ const CONSOLE_MAC_ADDRESS = 1;
 const CONSOLE_DVD_PLAYER = 2;
 const CONSOLE_PS1_DRIVER = 3;
 const CONSOLE_AUTO_DIAG = 4;
-const CONSOLE_CUSTOM_VERSION = 5; /* open-bn: not in sysconf.xml, added by create_group_menu */
+/* open-bn: the row of the Custom Version, after the items of sysconf.xml in the console group (Version
+ * Information), whatever their number: set by create_group_menu, -1 until then. */
+new g_custom_version_row = -1;
 const DVD_PROGRESSIVE = 0;
 const CLOCK_SET = 0;
 const CLOCK_TIME_NOTATION = 1;
@@ -471,13 +473,16 @@ get_setting_text(group, sub, item, value, text[], maxlen)
                     {
                         sverGetPS1DrvVer(text);
                     }
-                    case CONSOLE_CUSTOM_VERSION:
-                    {
-                        sverGetCustomVer(text);
-                    }
                     default:
                     {
-                        get_value_text(group, SUBGROUP_NONE, item, value, text, maxlen);
+                        if (item == g_custom_version_row)
+                        {
+                            sverGetCustomVer(text);
+                        }
+                        else
+                        {
+                            get_value_text(group, SUBGROUP_NONE, item, value, text, maxlen);
+                        }
                     }
                 }
             }
@@ -2138,11 +2143,12 @@ create_group_menu(group, parent, focus, &count)
         sleep;
     }
     count = i;
-    if (GROUP_CONSOLE == group && count == CONSOLE_CUSTOM_VERSION)
+    if (GROUP_CONSOLE == group && count < 10)
     {
         /* open-bn: the version of this build, after the items of sysconf.xml */
+        g_custom_version_row = count;
         new setting[64];
-        get_setting_text(group, SUBGROUP_NONE, CONSOLE_CUSTOM_VERSION, -1, setting, 64);
+        sverGetCustomVer(setting);
         new row[128];
         sprintf(row, "title%d=Custom Version;setting%d=%s;", count, count, setting);
         append_string(args, row, 128);
@@ -2160,9 +2166,9 @@ create_group_menu(group, parent, focus, &count)
         SendMessage(menu, TAG("ENBL"), CONSOLE_MAC_ADDRESS, 2, 0, 0);
         SendMessage(menu, TAG("ENBL"), CONSOLE_DVD_PLAYER, 2, 0, 0);
         SendMessage(menu, TAG("ENBL"), CONSOLE_PS1_DRIVER, 2, 0, 0);
-        if (count > CONSOLE_CUSTOM_VERSION)
+        if (g_custom_version_row >= 0)
         {
-            SendMessage(menu, TAG("ENBL"), CONSOLE_CUSTOM_VERSION, 2, 0, 0);
+            SendMessage(menu, TAG("ENBL"), g_custom_version_row, 2, 0, 0);
         }
         if (scnfGetDVDProg() == 1)
         {

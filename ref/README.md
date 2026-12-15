@@ -17,6 +17,17 @@ How to read this file:
 
 The libraries are listed in alphabetical order of their directory.
 
+## bearssl-0.6 — BearSSL 0.6 (open-bn addition, not in Sony's bn)
+
+- **Upstream**: BearSSL 0.6 by Thomas Pornin, MIT license (`LICENSE.txt`),
+  `https://bearssl.org/bearssl-0.6.tar.gz` (sha256
+  `6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14`). Only `src/`, `inc/`,
+  `LICENSE.txt` and `README.txt` are kept.
+- **Build**: every `src/**/*.c` is a unit (one glob row of `config/units.txt`), with
+  `-Iref/bearssl-0.6/inc -Iref/bearssl-0.6/src -DBR_USE_URANDOM=1 -DBR_USE_UNIX_TIME=1`. The TLS 1.2
+  client of `bn` on it is `src/http/brtls.c` (docs/ota.md, "HTTPS").
+- **Deviations**: none.
+
 ## gcc-2.95.2 — pieces of libgcc
 
 - **Upstream**: gcc 2.95.2, `docker/sonygcc/gcc-2.95.2.tar.gz` (the tarball the toolchain is built

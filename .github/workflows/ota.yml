@@ -123,7 +123,7 @@ jobs:
           python3 tools/ota.py release --publish --branch "ota-pr-$PR" --notes /tmp/notes.txt
           {
             echo "### Published $VERSION to the branch ota-pr-$PR"
-            echo 'On the PC: `make ota-config PS2=<ip> BRANCH=ota-pr-'"$PR"' PROXY=<host:port>`, then System Update on the console.'
+            echo 'On the PC: `make ota-config PS2=<ip> BRANCH=ota-pr-'"$PR"'`, then System Update on the console.'
             echo 'Back to the releases of main: the same without BRANCH.'
           } >> "$GITHUB_STEP_SUMMARY"
 

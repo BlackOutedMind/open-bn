@@ -9,6 +9,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "http/brtls.h"
 #include "http/scehttp.h"
 #include "r_com.h"
 #include "err.h"
@@ -277,6 +278,12 @@ int sceHTTPSOpen(struct sceHTTPClient *c)
 	int done;
 	BIO *bio;
 
+	/* open-bn: TLS 1.2 on BearSSL, unless a client certificate is set
+	   (SSL-C only) or /opt0/bn/sysconf/sslc exists */
+	if (!(g_https_mode == 2 && (g_https_certfile[0] != 0 || g_https_keyfile[0] != 0))
+	    && !(g_https_mode == 1 && (g_https_cacert != 0 || g_https_privkey != 0)) && brtls_wanted())
+		return brtls_open(c);
+
 	done = 0;
 	c->ssl_ctx = SSL_CTX_new(g_https_method);
 	if (c->ssl_ctx == 0) {
@@ -389,7 +396,11 @@ closeFail:
 
 int sceHTTPSSend(struct sceHTTPClient *c, const void *buf, int len)
 {
-	int result = SSL_write(c->ssl, (char *)buf, len);
+	int result;
+
+	if (BRTLS_CONN(c))
+		return brtls_send(c, buf, len);
+	result = SSL_write(c->ssl, (char *)buf, len);
 
 	if (result < 0) {
 		int err = ERR_get_error();
@@ -431,7 +442,11 @@ int len;
 
 int sceHTTPSRecv(struct sceHTTPClient *c, void *buf, unsigned int len)
 {
-	int result = ssl_rcv(c->ssl, buf, len);
+	int result;
+
+	if (BRTLS_CONN(c))
+		return brtls_recv(c, buf, len);
+	result = ssl_rcv(c->ssl, buf, len);
 
 	if (result < 0)
 		c->ssl_errnum = -2002;
@@ -445,6 +460,10 @@ int sceHTTPGetSSLError(struct sceHTTPClient *c)
 
 int sceHTTPSClose(struct sceHTTPClient *c)
 {
+	if (BRTLS_CONN(c)) {
+		brtls_close(c);
+		return 0;
+	}
 	if (c->ssl != 0) {
 		SSL_shutdown(c->ssl);
 		SSL_free(c->ssl);

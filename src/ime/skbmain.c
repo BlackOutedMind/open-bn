@@ -522,6 +522,23 @@ void skbmain_modebar_next(void)
 	}
 }
 
+/* open-bn: R2+Triangle: to the numbers and symbols keyboard (mode bar cell 3), and from
+   it back to the keyboard it was opened from. */
+void skbmain_symbols_toggle(void)
+{
+	static int back;
+
+	if (skbmain_modelock_flag)
+		return;
+	textimsub_sound(TEXTIM_SE_MODE);
+	if (g_modebarCur != 3) {
+		back = g_modebarCur;
+		skbmain_modebar_select(3);
+	} else {
+		skbmain_modebar_select(back);
+	}
+}
+
 void skbmain_modebar_getmode(int *keyboard, int *qwerty)
 {
 	*keyboard = g_modebarCur;

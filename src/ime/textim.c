@@ -51,6 +51,10 @@ static int g_usbkbdStatus;
 
 static int textim_setup(int rate, int delay);
 
+/* The buttons passed to the keyboard along with the last other button pressed (the
+   others mask each other). open-bn: L2 and R2 too, for the shortcuts of skbcore_updatepad_common. */
+#define TEXTIM_PAD_MODIFIERS (TEXTIM_PAD_L1 | TEXTIM_PAD_R1 | TEXTIM_PAD_L2 | TEXTIM_PAD_R2)
+
 /* Clears the pad repeat state. */
 static void textim_pad_reset(void)
 {
@@ -61,7 +65,7 @@ static void textim_pad_reset(void)
 	memset(g_padPrev, 0, sizeof(g_padPrev));
 	memset(g_padPrevMasked, 0, sizeof(g_padPrevMasked));
 	memset(g_padMask, 0, sizeof(g_padMask));
-	v = TEXTIM_PAD_L1 | TEXTIM_PAD_R1;
+	v = TEXTIM_PAD_MODIFIERS;
 	for (i = 1; i >= 0; i--)
 		g_padMask[i] = v;
 }
@@ -158,11 +162,11 @@ static void textim_send_key(unsigned int *pad)
 		bit = 1;
 		old = g_padPrev[i];
 		if (old != pad[i]) {
-			now = (old ^ pad[i]) & pad[i] & ~(TEXTIM_PAD_L1 | TEXTIM_PAD_R1);
+			now = (old ^ pad[i]) & pad[i] & ~TEXTIM_PAD_MODIFIERS;
 
 			for (j = 0; j < 16; j++) {
 				if (now & (1 << j)) {
-					g_padMask[i] = (1 << j) | TEXTIM_PAD_L1 | TEXTIM_PAD_R1;
+					g_padMask[i] = (1 << j) | TEXTIM_PAD_MODIFIERS;
 					break;
 				}
 			}

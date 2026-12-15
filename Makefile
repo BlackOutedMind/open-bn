@@ -15,7 +15,8 @@
 #                          (docs/updating.md); make update-rollback / update-probe PS2=<ip>
 #   make release          pack the build as an update for PSBBN's own System Update, into build/ota/
 #                          (docs/ota.md); PUBLISH=1 also puts it on the branch ota for the console
-#   make ota-config PS2=<ip> [URL=...] [PROXY=host:port]  point the console's System Update at that update
+#   make ota-config PS2=<ip> [URL=...] [PROXY=host:port] [BRANCH=ota-pr-N]  point the console's System Update
+#                          at that update (BRANCH: the build of pull request N)
 #   make ota-serve         serve the updates to the console over plain HTTP from this PC
 #   make ssh PS2=<ip>      build the SSH server (dropbear) and install and start it on the PS2 at <ip>
 #                          (docs/ssh.md); make ssh-build only builds it, into build/ssh/
@@ -99,16 +100,16 @@ ssh: ssh-build need-ps2
 # Updates through PSBBN's own System Update (tools/ota.py, docs/ota.md). VERSION=, NOTES=<file>,
 # PUBLISH=1 pushes build/ota/ alone to the branch ota (with --force) for jsDelivr.
 release: build
-	@python3 tools/ota.py release $(if $(VERSION),--version $(VERSION)) $(if $(NOTES),--notes $(NOTES)) $(if $(PUBLISH),--publish)
+	@python3 tools/ota.py release $(if $(VERSION),--version $(VERSION)) $(if $(NOTES),--notes $(NOTES)) $(if $(PUBLISH),--publish) $(if $(BRANCH),--branch $(BRANCH))
 
 # Write the URL of the version list on the console (default: jsDelivr's copy of the branch ota);
 # OFF=1 removes it, so that the System Update asks the Definitive Patch's server again.
 ota-config: need-ps2
-	@.venv/bin/python tools/ota.py config $(PS2) $(URL) $(if $(OFF),--off) $(if $(PROXY),--proxy $(PROXY))
+	@.venv/bin/python tools/ota.py config $(PS2) $(URL) $(if $(OFF),--off) $(if $(PROXY),--proxy $(PROXY)) $(if $(BRANCH),--branch $(BRANCH))
 
 # Serve the branch ota to the console over plain HTTP (LOCAL=1: build/ota/ instead), on PORT=8080.
 ota-serve:
-	@python3 tools/ota.py serve --port $(or $(PORT),8080) $(if $(LOCAL),--local)
+	@python3 tools/ota.py serve --port $(or $(PORT),8080) $(if $(LOCAL),--local) $(if $(BRANCH),--branch $(BRANCH))
 
 need-ps2:
 	@[ -n "$(PS2)" ] || { echo "error: PS2=<address of the console> missing (see docs/building.md)" >&2; exit 2; }

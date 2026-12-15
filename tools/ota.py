@@ -2,9 +2,9 @@
 """Updates of open-bn through PSBBN's own System Update (docs/ota.md): `make release`,
 `make ota-serve`, `make ota-config`.
 
-Usage: python3 tools/ota.py release [--version V] [--notes FILE] [--publish] [--repo OWNER/NAME]
-       python3 tools/ota.py serve [--port N] [--local] [--repo OWNER/NAME]
-       .venv/bin/python tools/ota.py config HOST [URL | --off]
+Usage: python3 tools/ota.py release [--version V] [--notes FILE] [--publish] [--repo OWNER/NAME] [--branch B]
+       python3 tools/ota.py serve [--port N] [--local] [--repo OWNER/NAME] [--branch B]
+       .venv/bin/python tools/ota.py config HOST [URL | --off] [--branch B]
        (on the host, from the repository root, after make build)
 
 release   packs what `make build` made (bn, the modules, the scripts, usbpad.o and the SSH server of
@@ -18,14 +18,17 @@ release   packs what `make build` made (bn, the modules, the scripts, usbpad.o a
           pushed with --force: the branch only carries the latest release) and asks jsDelivr to
           drop its copy, so that the console sees it at
           http://cdn.jsdelivr.net/gh/OWNER/NAME@ota/bnversion.svr
+--branch B: the branch instead of `ota`, e.g. ota-pr-23, where CI publishes the build of pull
+          request 23 (docs/ota.md, "Pull requests"); make ota-config BRANCH=ota-pr-23 points the
+          console at it, and make ota-config without BRANCH back at main's releases.
 serve     a plain HTTP server for the console, which cannot speak the TLS of GitHub: every file
           asked for is fetched from the branch `ota` on GitHub (--local: served from build/ota/)
 config    writes the URL of the version list on the console, in /opt0/bn/sysconf/bnupdate.txt,
           which this bn reads before Sony's encrypted BNUPDATE (default: the jsDelivr URL);
           --off removes it
 
-V defaults to the version of the build (tools/version.py: openbn-<yyyymmdd>.<x>, x the number of the commit
-in that UTC day in letters, a for the first), which bn shows in System Settings > Version Information; the installed version is the first line of
+V defaults to the version of the build (tools/version.py: <Definitive Patch version>-CUSTOM.<x>, e.g. 5.1.0-CUSTOM.a,
+x counting the commits since config/dp-version changed), which bn shows in System Settings > Version Information; the installed version is the first line of
 /opt0/bn/sysconf/bnversion.dat, which each update writes (and make rollback puts back).
 """
 import asyncio
@@ -270,6 +273,10 @@ def main():
         sys.exit(__doc__.split('\n\n')[1])
     cmd, args = args[0], args[1:]
     repo = option(args, '--repo')
+    global BRANCH
+    BRANCH = option(args, '--branch', BRANCH)
+    if not re.match(r'^[A-Za-z0-9._-]+$', BRANCH) or BRANCH in ('main', 'master'):
+        sys.exit(f'error: --branch {BRANCH}: a branch for the updates only, such as ota or ota-pr-23')
     if cmd == 'release':
         version = option(args, '--version') or default_version()
         if not re.match(r'^[A-Za-z0-9._-]+$', version):

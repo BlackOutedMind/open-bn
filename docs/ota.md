@@ -22,9 +22,10 @@ make release PUBLISH=1               # build, pack into build/ota/, push to the 
 
 Then on the console: Utility › System Update. It shows the notes (`NOTES=<file>`, in place of
 Sony's license agreement), downloads the update, installs it and restarts. `VERSION=<name>` names
-the release (default: the version of the build, `openbn-<yyyymmdd>.<x>`: the UTC date of the commit
-and its number among the commits of that day on `main` in letters, `.a` for the first, then `.b`; `-dirty` is added when
-tracked files were changed). The console compares it with
+the release (default: the version of the build, `<Definitive Patch version>-CUSTOM.<x>`, e.g.
+`5.1.0-CUSTOM.a`: the release of the Definitive Patch this fork follows, from `config/dp-version`, and
+the number in letters of the commit on `main` since that file last changed, `.a` for the first, then
+`.b`; `-dirty` is added when tracked files were changed). The console compares it with
 the first line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told
 it is up to date. Every build of a commit has the same version, so a commit is released once.
 
@@ -58,6 +59,24 @@ PC involved. Actions › OTA release › Run workflow starts one by hand, with r
 - The workflow and `make release PUBLISH=1` write the same branch: the last one wins.
 - The workflow needs Settings › Actions › General › Workflow permissions › "Read and write", or the
   push to `ota` is refused.
+
+## Pull requests
+
+Each push to a pull request of this repository is built by the same workflow and published to a
+branch of its own, `ota-pr-<number>`, with the version `<dp>-CUSTOM.pr<number>.<letter>` (the letter
+counts the commits of the pull request: `5.1.0-CUSTOM.pr23.c`). The branch `ota` is only written by
+`main`. To try a pull request on the console:
+
+```sh
+make ota-config PS2=<ip> BRANCH=ota-pr-23 PROXY=<host>:<port>   # then Utility › System Update
+make ota-config PS2=<ip> PROXY=<host>:<port>                    # back to the releases of main
+```
+
+The console then offers the pull request's build as an update, and later the next build of `main`,
+whose version differs. The same files are kept for 14 days as the artifact `ota-pr-<number>` of the
+workflow run (for `make ota-serve`-style serving from a PC: unpack it into `build/ota/` and run
+`make ota-serve LOCAL=1`). The branch is deleted when the pull request is closed. A pull request from
+a fork is built but not published (its token cannot push).
 
 ## Why a proxy
 

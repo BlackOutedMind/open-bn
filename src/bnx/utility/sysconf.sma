@@ -388,6 +388,22 @@ const CONSOLE_AUTO_DIAG = 4;
 /* open-bn: the row of the Custom Version, after the items of sysconf.xml in the console group (Version
  * Information), whatever their number: set by create_group_menu, -1 until then. */
 new g_custom_version_row = -1;
+/* open-bn: the row of the Confirm Button of the pads (padGetConfirm), before the Custom Version; -1 until
+ * create_group_menu adds it. */
+new g_confirm_row = -1;
+
+/* The text of the Confirm Button for cross (1) or circle (0). */
+confirm_text(cross, text[], maxlen)
+{
+    if (cross)
+    {
+        copy_string(text, "Cross (X)", maxlen);
+    }
+    else
+    {
+        copy_string(text, "Circle (O)", maxlen);
+    }
+}
 const DVD_PROGRESSIVE = 0;
 const CLOCK_SET = 0;
 const CLOCK_TIME_NOTATION = 1;
@@ -478,6 +494,10 @@ get_setting_text(group, sub, item, value, text[], maxlen)
                         if (item == g_custom_version_row)
                         {
                             sverGetCustomVer(text);
+                        }
+                        else if (item == g_confirm_row)
+                        {
+                            confirm_text(padGetConfirm(), text, maxlen);
                         }
                         else
                         {
@@ -1403,7 +1423,14 @@ run_group(group, scroll_bar, focus, window)
                                     }
                                     default:
                                     {
-                                        sleep;
+                                        if (a == g_confirm_row)
+                                        {
+                                            run_confirm_menu(scroll_bar, focus, title);
+                                        }
+                                        else
+                                        {
+                                            sleep;
+                                        }
                                     }
                                 }
                             }
@@ -1852,6 +1879,67 @@ run_value_menu(group, item, scroll_bar, focus, title)
     Destroy(menu);
 }
 
+/*
+ * open-bn: run_value_menu for the Confirm Button row: Circle or Cross for the pads, written to
+ * /opt0/bn/sysconf/padswap (padSetConfirm). The System Settings' own [pad] enter is left as it is: it also
+ * swaps the button names on the screen, which a language pack drawing cross as Enter already shows.
+ */
+run_confirm_menu(scroll_bar, focus, title)
+{
+    new menu = CreateNull(title);
+    SetPos(menu, 0.0, 44.0, 0.0, 0);
+    SetOptionI(menu, TAG("ZSRT"), ZSORT_OVERLAY);
+    AttachScript(menu, _, "list", "interval=28.0;fontsize=15;visible=7;btn0=Circle (O);btn1=Cross (X);");
+    SetPubVar(menu, "manager", Self());
+    SetPubVar(menu, "focus", focus);
+    SetPubVar(menu, "padhelp", PADHELP_CROSS);
+    SetPubVar(menu, "cursor", padGetConfirm());
+    SendMessageStr(title, TAG("UTF8"), "Confirm Button");
+    SendMessage(menu, TAG("FADE"), 1.0, float(400), 0, 0);
+    SendMessage(scroll_bar, TAG("FADE"), 0, float(400), 0, 0);
+    wait_ms(400);
+    SendMessage(menu, TAG("FOCS"), TAG("FRST"), 0, 0, 0);
+    for (; ; )
+    {
+        new msg;
+        new a;
+        new b;
+        new c;
+        if (RecvMessage(msg, a, b, c))
+        {
+            if (msg == TAG("FOCS"))
+            {
+                SendMessage(menu, TAG("FOCS"), TAG("RTRN"), 0, 0, 0);
+            }
+            else if (msg == TAG("CHNG"))
+            {
+                SendMessage(menu, TAG("CHNG"), 0, 0, 0, 0);
+            }
+            else if (msg == TAG("PUSH"))
+            {
+                if (b == TAG("RRGT"))
+                {
+                    sndSePlay(SE_DECIDE);
+                    padSetConfirm(a);
+                    break;
+                }
+                else if (b == TAG("RDWN"))
+                {
+                    sndSePlay(SE_CANCEL);
+                    break;
+                }
+                SendMessage(menu, TAG("PUSH"), 0, 0, 0, 0);
+            }
+        }
+        sleep;
+    }
+    send_focus(focus, 0, 0, 0.5, 60.0, 60.0, 150.0, 1, 1);
+    SendMessageStr(title, TAG("UTF8"), "");
+    SendMessage(menu, TAG("FADE"), 0, float(300), 0, 0);
+    wait_ms(300);
+    Destroy(menu);
+}
+
 /* Same as run_value_menu for an item of a subgroup. */
 run_sub_value_menu(group, sub, item, scroll_bar, focus, title)
 {
@@ -2143,9 +2231,20 @@ create_group_menu(group, parent, focus, &count)
         sleep;
     }
     count = i;
+    if (GROUP_CONSOLE == group && count < 9)
+    {
+        /* open-bn: the confirm button of the pads, after the items of sysconf.xml */
+        g_confirm_row = count;
+        new setting[64];
+        confirm_text(padGetConfirm(), setting, 64);
+        new row[128];
+        sprintf(row, "title%d=Confirm Button;setting%d=%s;", count, count, setting);
+        append_string(args, row, 128);
+        count++;
+    }
     if (GROUP_CONSOLE == group && count < 10)
     {
-        /* open-bn: the version of this build, after the items of sysconf.xml */
+        /* open-bn: the version of this build, last */
         g_custom_version_row = count;
         new setting[64];
         sverGetCustomVer(setting);

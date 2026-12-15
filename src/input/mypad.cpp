@@ -84,6 +84,31 @@ static int swap_cross_circle()
 	return SysOption.getPadEnter() ? 2 : 0;
 }
 
+/* The Confirm Button row of System Settings › Version Information
+   (sysconf.sma, natives padGetConfirm/padSetConfirm in syscnf.cpp): 1 when
+   the pads confirm with cross, 0 with circle. */
+int myPadGetConfirm()
+{
+	return swap_cross_circle() != 0;
+}
+
+/* Writes PAD_SWAP_FILE: '2' for cross (with the 8BitDo exception), '0' for
+   circle, and uses it from the next pad read on. Returns 0, or -1 when the
+   file cannot be written. */
+int myPadSetConfirm(int cross)
+{
+	char c = cross ? '2' : '0';
+	int fd = open_as_root(PAD_SWAP_FILE, O_WRONLY | O_CREAT | O_TRUNC);
+	int ok;
+
+	if (fd < 0)
+		return -1;
+	ok = write(fd, &c, 1) == 1;
+	close(fd);
+	s_swapFile = c;
+	return ok ? 0 : -1;
+}
+
 /* Pad debug log: when PAD_DEBUG_FILE exists, every change of the init state,
    of the port state or of the packet mode byte is appended to PAD_DEBUG_LOG
    (at most PAD_DEBUG_MAX lines, so a looping pad cannot fill /tmp). */

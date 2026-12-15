@@ -60,6 +60,24 @@ PC involved. Actions › OTA release › Run workflow starts one by hand, with r
 - The workflow needs Settings › Actions › General › Workflow permissions › "Read and write", or the
   push to `ota` is refused.
 
+## Pull requests
+
+Each push to a pull request of this repository is built by the same workflow and published to a
+branch of its own, `ota-pr-<number>`, with the version `<dp>-CUSTOM.pr<number>.<letter>` (the letter
+counts the commits of the pull request: `5.1.0-CUSTOM.pr23.c`). The branch `ota` is only written by
+`main`. To try a pull request on the console:
+
+```sh
+make ota-config PS2=<ip> BRANCH=ota-pr-23 PROXY=<host>:<port>   # then Utility › System Update
+make ota-config PS2=<ip> PROXY=<host>:<port>                    # back to the releases of main
+```
+
+The console then offers the pull request's build as an update, and later the next build of `main`,
+whose version differs. The same files are kept for 14 days as the artifact `ota-pr-<number>` of the
+workflow run (for `make ota-serve`-style serving from a PC: unpack it into `build/ota/` and run
+`make ota-serve LOCAL=1`). The branch is deleted when the pull request is closed. A pull request from
+a fork is built but not published (its token cannot push).
+
 ## Why a proxy
 
 jsDelivr answers plain `http://` with a `301` redirect to `https://`, which the console's System

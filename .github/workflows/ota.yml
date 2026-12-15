@@ -1,5 +1,9 @@
 # Builds bn on every push to main and publishes it to the branch ota, where the console's System
 # Update finds it through jsDelivr (docs/ota.md, "Automatic releases"). Nothing runs on a PC.
+# Each push to a pull request of this repository is built too and published to its own branch
+# ota-pr-<number> (version <dp>-CUSTOM.pr<number>.<letter>), and also kept as the artifact
+# ota-pr-<number>; make ota-config BRANCH=ota-pr-<number> points the console at it. The branch is
+# deleted when the pull request is closed. The branch ota is only written by main.
 #
 # The toolchain (Sony gcc and binutils, Small, PS2 Linux Kit headers) and the downloaded files
 # (orig/bn-jpn.elf, build/dl/) are cached: the first run builds and downloads them (about 1 GB from
@@ -14,7 +18,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ['docs/**', '**.md', 'tests/**', 'LICENSE']
-  pull_request:  # build only, to check a change before it reaches main; nothing is published
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths-ignore: ['docs/**', '**.md', 'tests/**', 'LICENSE']
   workflow_dispatch:
     inputs:
@@ -31,6 +36,7 @@ concurrency:
 
 jobs:
   release:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -39,6 +45,17 @@ jobs:
           # the version counts the commits since config/dp-version changed (tools/version.py); old file contents are not needed
           fetch-depth: 0
           filter: blob:none
+
+      - name: Version of a pull request build
+        if: github.event_name == 'pull_request'
+        env:
+          PR: ${{ github.event.number }}
+        run: |
+          # <dp>-CUSTOM.pr<number>.<letter>: the letter counts the commits of the pull request
+          n=$(git rev-list --count HEAD^1..HEAD^2)
+          v=$(python3 -c 'import sys; sys.path.insert(0, "tools"); import version; print(open("config/dp-version").read().strip() + "-CUSTOM.pr" + sys.argv[1] + "." + version.letters(int(sys.argv[2])))' "$PR" "$n")
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "version    $v"
 
       - name: Restore the toolchain and the downloads
         id: cache
@@ -91,9 +108,32 @@ jobs:
       - name: Drop the downloads the cache does not need
         run: rm -f docker/kit/tmp/*.iso build/dl/psbbn-definitive-patch-*.tar.gz
 
-      - name: Pack (pull request, not published)
-        if: github.event_name == 'pull_request'
+      - name: Pack (pull request from a fork, not published)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
         run: python3 tools/ota.py release
+
+      - name: Pack and publish to the branch ota-pr-<number>
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: |
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          printf 'Test build of pull request #%s (%s).\n' "$PR" "$VERSION" > /tmp/notes.txt
+          python3 tools/ota.py release --publish --branch "ota-pr-$PR" --notes /tmp/notes.txt
+          {
+            echo "### Published $VERSION to the branch ota-pr-$PR"
+            echo 'On the PC: `make ota-config PS2=<ip> BRANCH=ota-pr-'"$PR"' PROXY=<host:port>`, then System Update on the console.'
+            echo 'Back to the releases of main: the same without BRANCH.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the update as an artifact
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ota-pr-${{ github.event.number }}
+          path: build/ota/
+          retention-days: 14
 
       - name: Pack and publish to the branch ota
         if: github.event_name != 'pull_request'
@@ -106,3 +146,14 @@ jobs:
           if [ -n "$NOTES" ]; then printf '%s\n' "$NOTES" > /tmp/notes.txt; set -- "$@" --notes /tmp/notes.txt; fi
           python3 tools/ota.py release "$@"
           echo "### Published $(head -1 build/ota/bnversion.svr | cut -d, -f1)" >> "$GITHUB_STEP_SUMMARY"
+
+  # The branch of a pull request's builds goes with the pull request.
+  cleanup:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete the branch ota-pr-<number>
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/ota-pr-$PR" || echo "no branch ota-pr-$PR"

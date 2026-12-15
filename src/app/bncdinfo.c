@@ -579,6 +579,7 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 {
 	FILE *f = fopen(CDINFO_CONF_FILE, "r");
 	char line[512];
+	int i;
 	int n;
 
 	snprintf(url, umax, "%s", CDINFO_DEFAULT_URL);
@@ -588,35 +589,25 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 	s_contact[0] = 0;
 	if (f == 0)
 		return;
-	if (fgets(line, sizeof(line), f) != 0) {
+	for (i = 0; i < 4 && fgets(line, sizeof(line), f) != 0; i++) {
 		n = strcspn(line, "\r\n");
 		line[n] = 0;
-		if (n > 0)
-			snprintf(url, umax, "%s", line);
-	}
-	if (fgets(line, sizeof(line), f) != 0) {
-		n = strcspn(line, "\r\n");
-		line[n] = 0;
-		if (n > 0 && strchr(line, ' ') == 0 && strchr(line, '@') != 0) {
+		if (n == 0)
+			continue;
+		if (strchr(line, ' ') == 0 && strchr(line, '@') != 0 && strstr(line, "://") == 0) {
+			/* an email address, on any line: user@host becomes "user host <client> <version>" */
 			snprintf(s_contact, sizeof(s_contact), "%s", line);
-			/* an email address: user@host becomes "user host <client> <version>" */
 			*strchr(line, '@') = ' ';
 			snprintf(hello, hmax, "%s %s", line, CDINFO_CLIENT);
-		} else if (n > 0) {
+		} else if (i == 0) {
+			snprintf(url, umax, "%s", line);
+		} else if (i == 1) {
 			snprintf(hello, hmax, "%s", line);
-		}
-	}
-	if (fgets(line, sizeof(line), f) != 0) {
-		n = strcspn(line, "\r\n");
-		line[n] = 0;
-		if (n > 0)
+		} else if (i == 2) {
 			snprintf(mburl, mmax, "%s", line);
-	}
-	if (fgets(line, sizeof(line), f) != 0) {
-		n = strcspn(line, "\r\n");
-		line[n] = 0;
-		if (line[0] != '0')
+		} else if (line[0] != '0') {
 			snprintf(s_proxy, sizeof(s_proxy), "%s", line);
+		}
 	}
 	fclose(f);
 }

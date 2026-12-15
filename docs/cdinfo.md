@@ -42,7 +42,8 @@ default icon (`/tmp/cdinfo.log` says `no cover`).
 
 ## Settings
 
-`/opt0/bn/sysconf/cddb`, optional, four lines:
+`/opt0/bn/sysconf/cddb`, optional, four lines. A line that is only an email address counts as line 2
+wherever it is, so a file with just your email address works:
 
 ```
 http://gnudb.gnudb.org/~cddb/cddb.cgi

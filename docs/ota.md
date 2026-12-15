@@ -23,7 +23,8 @@ make release PUBLISH=1               # build, pack into build/ota/, push to the 
 Then on the console: Utility › System Update. It shows the notes (`NOTES=<file>`, in place of
 Sony's license agreement), downloads the update, installs it and restarts. `VERSION=<name>` names
 the release (default: the version of the build, `OPENBN-<UTC date>.<time>-<commit>` from the date
-and hash of the commit, with `-dirty` when tracked files were changed). The console compares it with
+and hash of the commit, the hash in letters only (each hex digit 0-f as a-p: `2f8614b` is `cpigbel`),
+with `-dirty` when tracked files were changed). The console compares it with
 the first line of `/opt0/bn/sysconf/bnversion.dat`, so a console that already has the release is told
 it is up to date. Every build of a commit has the same version, so a commit is released once.
 

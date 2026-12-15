@@ -21,4 +21,8 @@ void UsbPad_SetPortPad(int port, int present);
 
 int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int swap);
 
+/* The kind of USB pad given to `port` ("DualShock 3", ...), 0 when none
+   (System Settings > Controller > DS3 Test). */
+const char *UsbPad_Name(int port);
+
 #endif

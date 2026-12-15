@@ -736,6 +736,18 @@ native sverGetCustomVer(version[]);
 /* The confirm button of the pads (/opt0/bn/sysconf/padswap): 1 cross, 0 circle; set returns 0 or -1. */
 native padGetConfirm();
 native padSetConfirm(cross);
+/* The mode the pads are put in (/opt0/bn/sysconf/padmode): 0 pressure, 1 analog, 2 digital. */
+native padGetMode();
+native padSetMode(mode);
+/* What the pad of port 0 or 1 gives now: data[0] mode byte, data[1] buttons, data[2..17] RX RY LX LY and the
+   12 pressures; returns 0 none, 1 port pad, 2 USB pad, 3 both. */
+native padTestGet(port, data[18]);
+/* The kind of USB pad on the port, "" with none, packed. */
+native padTestName(port, name[]);
+/* Restarts the console, as the System Update does. */
+native sysRestart();
+/* Turns the console off, as its power button does. */
+native sysPowerOff();
 native sverGetDVDVer(version[]);
 native sverGetMACAddr(address[]);
 native sverGetModelName(name[]);

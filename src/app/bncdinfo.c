@@ -23,10 +23,11 @@
 
 #include "lib/resuid.h"
 #include "bncdinfo.h"
+#include "http/brtls.h"
 
 /* Four optional lines: the URL of the CDDB server or "0" for none; the hello of the CDDB protocol ("user host client
    version", or only an email address); the URL of the MusicBrainz web service or "0" for none; "host:port" of an
-   HTTP proxy (which bn needs for an https URL) or "0" for none. */
+   HTTP proxy or "0" for none (bn speaks TLS 1.2 itself, src/http/brtls.c; with a proxy, https goes through it). */
 #define CDINFO_CONF_FILE "/opt0/bn/sysconf/cddb"
 #define CDINFO_CACHE_DIR "/opt0/bn/cddb"
 #define CDINFO_DEFAULT_URL "http://gnudb.gnudb.org/~cddb/cddb.cgi"
@@ -36,8 +37,8 @@
 #define CDINFO_CLIENT "PSBBN-open-bn-MusicChannel 1.0"
 #define CDINFO_LOG "/tmp/cdinfo.log"
 /* The front cover of a release found on MusicBrainz, 250 pixels wide, from the Cover Art Archive (which redirects to
-   archive.org, over https: through the proxy of the settings). Saved as /opt0/bn/cddb/<disc id>.jpg. */
-#define CDINFO_COVER_URL "http://coverartarchive.org/release/%s/front-250"
+   archive.org), over https. Saved as /opt0/bn/cddb/<disc id>.jpg. */
+#define CDINFO_COVER_URL "https://coverartarchive.org/release/%s/front-250"
 #define CDINFO_COVER_MAX (2 * 1024 * 1024)
 /* In a cache entry, the line of the MusicBrainz release (a comment for the xmcd format). */
 #define CDINFO_MBID_KEY "# MBRELEASE="
@@ -191,6 +192,74 @@ static int wait_fd(int fd, int write, int sec)
 
 static int http_request(int https, const char *host, int port, const char *path, const char *query);
 
+/* open-bn: the TLS 1.2 connections (src/http/brtls.c) of the sockets http_request opened for an https URL
+   without a proxy; conn_read, conn_wait and conn_close go through them. */
+#define CONN_MAX 8
+static struct {
+	int fd;
+	struct brtls *tls;
+} s_conns[CONN_MAX];
+static pthread_mutex_t s_connLock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct brtls *conn_tls(int fd)
+{
+	struct brtls *t = 0;
+	int i;
+
+	pthread_mutex_lock(&s_connLock);
+	for (i = 0; i < CONN_MAX; i++)
+		if (s_conns[i].tls != 0 && s_conns[i].fd == fd)
+			t = s_conns[i].tls;
+	pthread_mutex_unlock(&s_connLock);
+	return t;
+}
+
+static int conn_add(int fd, struct brtls *t)
+{
+	int i;
+
+	pthread_mutex_lock(&s_connLock);
+	for (i = 0; i < CONN_MAX; i++)
+		if (s_conns[i].tls == 0) {
+			s_conns[i].fd = fd;
+			s_conns[i].tls = t;
+			break;
+		}
+	pthread_mutex_unlock(&s_connLock);
+	return i < CONN_MAX ? 0 : -1;
+}
+
+static int conn_read(int fd, void *buf, int len)
+{
+	struct brtls *t = conn_tls(fd);
+
+	return t != 0 ? brtls_fd_read(t, buf, len) : read(fd, buf, len);
+}
+
+/* As wait_fd for reading, but at once when TLS has data decrypted already. */
+static int conn_wait(int fd, int sec)
+{
+	struct brtls *t = conn_tls(fd);
+
+	if (t != 0 && brtls_fd_pending(t))
+		return 1;
+	return wait_fd(fd, 0, sec);
+}
+
+static void conn_close(int fd)
+{
+	int i;
+
+	pthread_mutex_lock(&s_connLock);
+	for (i = 0; i < CONN_MAX; i++)
+		if (s_conns[i].tls != 0 && s_conns[i].fd == fd) {
+			brtls_fd_close(s_conns[i].tls);
+			s_conns[i].tls = 0;
+		}
+	pthread_mutex_unlock(&s_connLock);
+	close(fd);
+}
+
 /* GETs http[s]://host:port/path?query into reply (NUL-terminated body), through the proxy if there is one (the
    proxy speaks TLS to an https server); returns the body length, or -1. */
 static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
@@ -203,14 +272,14 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	if (fd < 0)
 		return -1;
 	while (len < max - 1) {
-		if (wait_fd(fd, 0, 15) <= 0)
+		if (conn_wait(fd, 15) <= 0)
 			break;
-		n = read(fd, reply + len, max - 1 - len);
+		n = conn_read(fd, reply + len, max - 1 - len);
 		if (n <= 0)
 			break;
 		len += n;
 	}
-	close(fd);
+	conn_close(fd);
 	reply[len] = 0;
 
 	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
@@ -258,9 +327,6 @@ static int http_request(int https, const char *host, int port, const char *path,
 		}
 		chost = proxy;
 		snprintf(target, sizeof(target), "%s://%s:%d%s", https ? "https" : "http", host, port, path);
-	} else if (https) {
-		cdinfo_log("cdinfo: %s needs https: set a proxy in the settings", host, 0);
-		return -1;
 	} else {
 		snprintf(target, sizeof(target), "%s", path);
 	}
@@ -291,6 +357,25 @@ static int http_request(int https, const char *host, int port, const char *path,
 		}
 	}
 	fcntl(fd, F_SETFL, flags);
+	if (https && s_proxy[0] == 0) {
+		/* open-bn: TLS 1.2 of bn's own (src/http/brtls.c); a stalled server cannot hold the
+		   lookup for ever */
+		struct timeval tv;
+		struct brtls *t;
+
+		tv.tv_sec = 15;
+		tv.tv_usec = 0;
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		t = brtls_fd_open(fd, host);
+		if (t == 0 || conn_add(fd, t) != 0) {
+			cdinfo_log("cdinfo: TLS with %s failed (/tmp/https.log)", host, 0);
+			if (t != 0)
+				brtls_fd_close(t);
+			close(fd);
+			return -1;
+		}
+	}
 
 	snprintf(req, sizeof(req),
 	    "GET %s%s%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\nAccept: */*\r\n"
@@ -298,9 +383,13 @@ static int http_request(int https, const char *host, int port, const char *path,
 	    target, query && query[0] ? "?" : "", query ? query : "", host,
 	    s_contact[0] ? s_contact : "PS2 music channel");
 	n = strlen(req);
-	if (write(fd, req, n) != n) {
-		close(fd);
-		return -1;
+	{
+		struct brtls *t = conn_tls(fd);
+
+		if ((t != 0 ? brtls_fd_write(t, req, n) : write(fd, req, n)) != n) {
+			conn_close(fd);
+			return -1;
+		}
 	}
 	return fd;
 }
@@ -372,7 +461,7 @@ static int http_fetch_file(const char *url, const char *dst)
 		/* the status line and the headers */
 		end = 0;
 		while (end == 0 && len < (int)sizeof(head) - 1) {
-			if (wait_fd(fd, 0, 15) <= 0 || (n = read(fd, head + len, sizeof(head) - 1 - len)) <= 0)
+			if (conn_wait(fd, 15) <= 0 || (n = conn_read(fd, head + len, sizeof(head) - 1 - len)) <= 0)
 				break;
 			len += n;
 			head[len] = 0;
@@ -380,7 +469,7 @@ static int http_fetch_file(const char *url, const char *dst)
 		}
 		if (end == 0 || strncmp(head, "HTTP/1.", 7) != 0) {
 			cdinfo_log("cdinfo: no HTTP answer from %s", host, 0);
-			close(fd);
+			conn_close(fd);
 			return -1;
 		}
 		status = atoi(head + 9);
@@ -389,7 +478,7 @@ static int http_fetch_file(const char *url, const char *dst)
 
 			if (loc == 0)
 				loc = strstr(head, "\nlocation: ");
-			close(fd);
+			conn_close(fd);
 			if (loc == 0 || loc > end)
 				return -1;
 			loc += 11;
@@ -406,7 +495,7 @@ static int http_fetch_file(const char *url, const char *dst)
 		if (status != 200) {
 			head[strcspn(head, "\r\n")] = 0;
 			cdinfo_log("cdinfo: cover: %s", head, status);
-			close(fd);
+			conn_close(fd);
 			return -1;
 		}
 		{
@@ -416,20 +505,20 @@ static int http_fetch_file(const char *url, const char *dst)
 			char *body = end + 4;
 
 			if (out < 0) {
-				close(fd);
+				conn_close(fd);
 				return -1;
 			}
 			n = len - (body - head);
 			if (n > 0 && write(out, body, n) == n)
 				size = n;
-			while (
-			    size < CDINFO_COVER_MAX && wait_fd(fd, 0, 15) > 0 && (n = read(fd, buf, sizeof(buf))) > 0) {
+			while (size < CDINFO_COVER_MAX && conn_wait(fd, 15) > 0
+			    && (n = conn_read(fd, buf, sizeof(buf))) > 0) {
 				if (write(out, buf, n) != n)
 					break;
 				size += n;
 			}
 			close(out);
-			close(fd);
+			conn_close(fd);
 			if (size <= 0 || size >= CDINFO_COVER_MAX || rename(tmp, dst) != 0) {
 				unlink(tmp);
 				return -1;

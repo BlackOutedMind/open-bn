@@ -30,7 +30,6 @@
 #include "app/jobinit2.h"
 #include "fs/bbmount.h"
 #include "chloe/chloe.h"
-#include "lib/resuid.h"
 
 static inline StringUtil bn_mid(const string &s, int pos, int n)
 {
@@ -503,18 +502,18 @@ static void bn_do_reboot(void)
 	ChloeObj ctx;
 	int size;
 	void *buf;
-	uid_t r = (uid_t)-1, e = (uid_t)-1, s = (uid_t)-1;
 	FILE *log;
 
-	/* bn runs with the effective uid 500: /dev/hda, /dev/akmem and
-	   /sbin/reboot need root. */
-	if (getresuid(&r, &e, &s) == 0)
-		setresuid(0, 0, 0);
 	buf = ChloeBanana("/dev/hda", &size);
+	/* what the reboot was given, for a reboot that does not come back */
 	log = fopen("/tmp/reboot.log", "w");
 	if (log != 0) {
-		fprintf(log, "uid %d/%d/%d -> euid %d, /dev/hda blob %s (%d bytes), %d slots\n", (int)r, (int)e, (int)s,
-		    (int)geteuid(), buf != 0 ? "loaded" : "missing", buf != 0 ? size : 0, g_dlSlotCount);
+		int i;
+
+		fprintf(log, "euid %d, /dev/hda blob %s (%d bytes), %d slots\n", (int)geteuid(),
+		    buf != 0 ? "loaded" : "missing", buf != 0 ? size : 0, g_dlSlotCount);
+		for (i = 0; i < g_dlSlotCount && i < 10; i++)
+			fprintf(log, "slot %d: %s\n", i, g_dlSlotPtr[i] != 0 ? g_dlSlotPtr[i] : "(none)");
 		fclose(log);
 	}
 	sync();
@@ -573,9 +572,77 @@ static void bn_arm_reboot(void)
 	g_rebootEnabled = 1;
 }
 
-/* Arms the reboot the menu does, from outside the scripts (SIGUSR2, jobinit2.cpp). */
+/* The packed-string byte `i` of `raw` as the scripts see it: Small keeps the
+   first character of a packed cell in its highest byte, so on this
+   little-endian console data{i} reads the bytes of each cell in reverse. */
+static unsigned int bn_packed_byte(const unsigned char *raw, int i)
+{
+	return raw[(i & ~3) | (3 - (i & 3))];
+}
+
+/* encode_base64 of misc.inc on `len` bytes of a packed cell buffer. */
+static void bn_boot_base64(const unsigned char *raw, int len, char *out)
+{
+	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	int i, j, pad, o = 0;
+
+	for (i = 0; i < len; i += 3) {
+		unsigned int c = bn_packed_byte(raw, i) << 16;
+
+		pad = 0;
+		if (i + 1 < len)
+			c |= bn_packed_byte(raw, i + 1) << 8;
+		else
+			pad++;
+		if (i + 2 < len)
+			c |= bn_packed_byte(raw, i + 2);
+		else
+			pad++;
+		for (j = 0; j < 4 - pad; j++)
+			out[o++] = digits[(c >> (3 - j) * 6) & 0x3f];
+		for (j = 0; j < pad; j++)
+			out[o++] = '=';
+	}
+	out[o] = 0;
+}
+
+/* apply_rot13 of misc.inc. */
+static void bn_boot_rot13(char *s)
+{
+	for (; *s; s++) {
+		if (*s >= 'a' && *s <= 'z')
+			*s = (*s - 'a' + 13) % 26 + 'a';
+		else if (*s >= 'A' && *s <= 'Z')
+			*s = (*s - 'A' + 13) % 26 + 'A';
+	}
+}
+
+/* Arms the restart the System Update does (reboot_to_linux in
+   utility/sysupdate.sma), from outside the scripts: slot 0 the new boot key
+   in Base64, slot 1 "BootLinux" encrypted with it, in Base64 and ROT13. The
+   boot loader needs that target: armed with no slots the console stays on a
+   black screen. Used by SIGUSR2 (jobinit2.cpp) and the PS button (usbpad.cpp). */
 void bnArmReboot(void)
 {
+	unsigned char key[16 + 4];
+	unsigned char cipher[256];
+	int len;
+
+	memset(key, 0, sizeof key);
+	memset(cipher, 0, sizeof cipher);
+	bnGetKey(key);
+	memset(g_dlSlotBuf[0], 0, 256);
+	bn_boot_base64(key, 16, g_dlSlotBuf[0]);
+	bnBootInit();
+	len = bnBootDes("BootLinux", (char *)cipher);
+	if (len < 0 || len > 180)
+		len = 0;
+	memset(g_dlSlotBuf[1], 0, 256);
+	bn_boot_base64(cipher, len, g_dlSlotBuf[1]);
+	bn_boot_rot13(g_dlSlotBuf[1]);
+	g_dlSlotPtr[0] = g_dlSlotBuf[0];
+	g_dlSlotPtr[1] = g_dlSlotBuf[1];
+	g_dlSlotCount = 2;
 	bn_arm_reboot();
 }
 

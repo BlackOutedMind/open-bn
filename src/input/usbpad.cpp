@@ -1,6 +1,6 @@
 /*
  * USB game pads (DualShock 3, DualShock 4, DualSense and their clones, Xbox
- * 360 pads) read from user space through usbdevfs. The HID driver of the
+ * 360 pads, the 2026 Steam Controller) read from user space through usbdevfs. The HID driver of the
  * kernel cuts every report to 32 bytes and drops it, so the pads are claimed
  * here instead. The usbpad kernel module, when loaded, holds the pads in
  * place of HID and lets them go when asked through USBDEVFS_IOCTL.
@@ -88,7 +88,8 @@ enum {
 	PAD_DS3 = 1,
 	PAD_DS4,
 	PAD_DS5,
-	PAD_X360
+	PAD_X360,
+	PAD_STEAM
 };
 
 struct PadId {
@@ -106,12 +107,19 @@ static const PadId s_ids[] = {
 	{ 0x0f0d, 0x00ee, PAD_DS4 }, /* Hori PS4 Mini */
 	{ 0x054c, 0x0ce6, PAD_DS5 }, /* DualSense */
 	{ 0x054c, 0x0df2, PAD_DS5 }, /* DualSense Edge */
+	/* Steam Controller (2026, "Ibex"; Linux hid-steam.c): by cable one HID interface, through
+	   the wireless receiver interfaces 2..5 are the controller slots (the first is read) */
+	{ 0x28de, 0x1302, PAD_STEAM },
+	{ 0x28de, 0x1304, PAD_STEAM },
+	{ 0x28de, 0x1305, PAD_STEAM },
 };
 
 #define MAX_PADS 4
 #define REPORT_MAX 64
 #define SCAN_FRAMES 120 /* about two seconds between looks for new pads */
 #define DS3_LED_AGAIN 100 /* reports (one or two seconds) before the DS3 LEDs are set again */
+#define STEAM_REPORT 0x42 /* the input report of the Steam Controller, 54 bytes with its ID */
+#define STEAM_REPORT_LEN 54
 #define MAX_ERRORS 30   /* failed reports in a row before a pad is dropped */
 
 struct UsbPad {
@@ -308,8 +316,38 @@ static void show_player(UsbPad *p)
 /* What starts a pad sending reports: the DualShock 3 waits for a request of
    its feature report 0xF2 (or a set of 0xF4); an Xbox 360 pad is told which
    player LED to light, which some clones need first. */
+/* Sends a command to the Steam Controller: feature report 1 (64 bytes with the ID) as a
+   HID SET_REPORT. */
+static int steam_command(UsbPad *p, const unsigned char *cmd, int len)
+{
+	unsigned char buf[64];
+
+	memset(buf, 0, sizeof buf);
+	buf[0] = 0x01;
+	memcpy(buf + 1, cmd, len);
+	return ctrl(p->fd, 0x21, 0x09, 0x0301, p->ifnum, buf, sizeof buf);
+}
+
+/* Turns the Steam Controller's "lizard mode" off (its mouse and keyboard emulation,
+   which runs when Steam is not there): clear the digital mappings (0x81), then the
+   settings (0x87) lizard mode (9) = 0 and the Steam watchdog (71) = 0, as Linux's
+   hid-steam does. */
+static void steam_gamepad_mode(UsbPad *p)
+{
+	static const unsigned char clear[1] = { 0x81 };
+	static const unsigned char settings[8] = { 0x87, 6, 9, 0, 0, 71, 0, 0 };
+	int r1 = steam_command(p, clear, sizeof clear);
+	int e1 = errno;
+	int r2 = steam_command(p, settings, sizeof settings);
+
+	usb_log("%03d/%03d: Steam Controller: mappings off %d (%s), lizard mode off %d (%s)", p->bus, p->dev, r1,
+	    r1 < 0 ? strerror(e1) : "ok", r2, r2 < 0 ? strerror(errno) : "ok");
+}
+
 static void pad_start(UsbPad *p)
 {
+	if (p->type == PAD_STEAM)
+		steam_gamepad_mode(p);
 	if (p->type == PAD_DS3) {
 		unsigned char buf[17];
 		unsigned char on[4] = { 0x42, 0x0c, 0x00, 0x00 };
@@ -596,6 +634,14 @@ static unsigned char axis16(const unsigned char *v, int invert)
 	return (unsigned char)(a + 128);
 }
 
+/* A Steam Controller trigger: s16, 0..32767, as 0..255. */
+static unsigned char steam_trigger(const unsigned char *v)
+{
+	int a = (short)(v[0] | (v[1] << 8));
+
+	return a <= 0 ? 0 : (unsigned char)(a >> 7);
+}
+
 static void parse(UsbPad *p, const unsigned char *r, int len)
 {
 	switch (p->type) {
@@ -681,6 +727,51 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		p->stick[2] = axis16(r + 10, 0);
 		p->stick[3] = axis16(r + 12, 1);
 		break;
+	case PAD_STEAM:
+		/* report 0x42: buttons in bytes 2..5, triggers and sticks as s16 from byte 6 */
+		if (len < STEAM_REPORT_LEN || r[0] != STEAM_REPORT)
+			return;
+		p->buttons = 0;
+		if (r[2] & 0x01)
+			p->buttons |= B_CROSS; /* A */
+		if (r[2] & 0x02)
+			p->buttons |= B_CIRCLE; /* B */
+		if (r[2] & 0x04)
+			p->buttons |= B_SQUARE; /* X */
+		if (r[2] & 0x08)
+			p->buttons |= B_TRIANGLE; /* Y */
+		if (r[2] & 0x20)
+			p->buttons |= B_R3;
+		if (r[2] & 0x40)
+			p->buttons |= B_START; /* menu */
+		if (r[3] & 0x02)
+			p->buttons |= B_R1;
+		if (r[3] & 0x04)
+			p->buttons |= B_DOWN;
+		if (r[3] & 0x08)
+			p->buttons |= B_RIGHT;
+		if (r[3] & 0x10)
+			p->buttons |= B_LEFT;
+		if (r[3] & 0x20)
+			p->buttons |= B_UP;
+		if (r[3] & 0x40)
+			p->buttons |= B_SELECT; /* view */
+		if (r[3] & 0x80)
+			p->buttons |= B_L3;
+		p->home = r[4] & 0x01; /* Steam button */
+		if (r[4] & 0x08)
+			p->buttons |= B_L1;
+		p->l2 = steam_trigger(r + 6);
+		p->r2 = steam_trigger(r + 8);
+		if ((r[5] & 0x08) || p->l2 > 0x40)
+			p->buttons |= B_L2;
+		if ((r[4] & 0x80) || p->r2 > 0x40)
+			p->buttons |= B_R2;
+		p->stick[0] = axis16(r + 10, 0);
+		p->stick[1] = axis16(r + 12, 1); /* up is positive */
+		p->stick[2] = axis16(r + 14, 0);
+		p->stick[3] = axis16(r + 16, 1);
+		break;
 	}
 }
 
@@ -722,6 +813,10 @@ static void reap(UsbPad *p)
 			   again once the pad has been reporting for a moment. */
 			if (p->type == PAD_DS3 && (p->reports == DS3_LED_AGAIN || p->reports == 10 * DS3_LED_AGAIN))
 				ds3_leds(p);
+			/* the same for the Steam Controller's gamepad mode: through the wireless
+			   receiver the controller may join after pad_start */
+			if (p->type == PAD_STEAM && (p->reports == DS3_LED_AGAIN || p->reports == 10 * DS3_LED_AGAIN))
+				steam_gamepad_mode(p);
 			p->errors = 0;
 		} else {
 			usb_log("%03d/%03d: read failed: status %d, length %d", p->bus, p->dev, p->urb.status,
@@ -743,7 +838,7 @@ static void reap(UsbPad *p)
 	}
 }
 
-/* Holding the PS button (the guide button of an Xbox 360 pad) for about a
+/* Holding the PS button (the guide button of an Xbox 360 pad, the Steam button) for about a
    second restarts the console, as the PSBBN menu's restart does: like the
    reset button. The hold keeps a knock on the button from restarting it. */
 #define HOME_FRAMES 60

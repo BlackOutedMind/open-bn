@@ -19,7 +19,7 @@ const MAIN_MENU_ROWS = 5;
 const VALUE_MENU_ROWS = 7;
 
 /* The rows the scroll bar of a group or subgroup menu takes as visible: one more than the MAIN_MENU_ROWS shown. */
-const GROUP_BAR_ROWS = 6;
+const GROUP_BAR_ROWS = 5; /* the rows shown by the menus of create_group_menu and create_subgroup_menu */
 
 /* As in sysconf.inc. */
 const SUBGROUP_NONE = -1;
@@ -385,6 +385,9 @@ const CONSOLE_MAC_ADDRESS = 1;
 const CONSOLE_DVD_PLAYER = 2;
 const CONSOLE_PS1_DRIVER = 3;
 const CONSOLE_AUTO_DIAG = 4;
+/* open-bn: the row of the Custom Version, after the items of sysconf.xml in the console group (Version
+ * Information), whatever their number: set by create_group_menu, -1 until then. */
+new g_custom_version_row = -1;
 const DVD_PROGRESSIVE = 0;
 const CLOCK_SET = 0;
 const CLOCK_TIME_NOTATION = 1;
@@ -437,7 +440,8 @@ group_row(group)
 
 /*
  * Gets the text of a value of an item, of its current value if value is negative; the first four items of the
- * console group show the model, the MAC address and the versions instead.
+ * console group show the model, the MAC address and the versions instead, and so does the Custom Version, the
+ * version of this build of open-bn.
  */
 get_setting_text(group, sub, item, value, text[], maxlen)
 {
@@ -471,7 +475,14 @@ get_setting_text(group, sub, item, value, text[], maxlen)
                     }
                     default:
                     {
-                        get_value_text(group, SUBGROUP_NONE, item, value, text, maxlen);
+                        if (item == g_custom_version_row)
+                        {
+                            sverGetCustomVer(text);
+                        }
+                        else
+                        {
+                            get_value_text(group, SUBGROUP_NONE, item, value, text, maxlen);
+                        }
                     }
                 }
             }
@@ -1182,7 +1193,7 @@ run_group(group, scroll_bar, focus, window)
     {
         SendMessage(clock, TAG("FADE"), 1.0, float(400), 0, 0);
     }
-    if (count > GROUP_BAR_ROWS) /* NOTE: bug: the menu of create_group_menu shows 5 rows, not 6 */
+    if (count > GROUP_BAR_ROWS)
     {
         new pos = GetPubVar(menu, "scroll_pos");
         SetPubVar(scroll_bar, "top", float(pos) / count);
@@ -1615,7 +1626,7 @@ run_subgroup(group, sub, scroll_bar, focus, window)
         SendMessageStr(title, TAG("UTF8"), text);
     }
     SendMessage(menu, TAG("FADE"), 1.0, float(400), 0, 0);
-    if (count > GROUP_BAR_ROWS) /* NOTE: bug: the menu of create_subgroup_menu shows 5 rows, not 6 */
+    if (count > GROUP_BAR_ROWS)
     {
         new pos = GetPubVar(menu, "scroll_pos");
         SetPubVar(scroll_bar, "top", float(pos) / count);
@@ -2131,6 +2142,18 @@ create_group_menu(group, parent, focus, &count)
         append_string(args, row, 128);
         sleep;
     }
+    count = i;
+    if (GROUP_CONSOLE == group && count < 10)
+    {
+        /* open-bn: the version of this build, after the items of sysconf.xml */
+        g_custom_version_row = count;
+        new setting[64];
+        sverGetCustomVer(setting);
+        new row[128];
+        sprintf(row, "title%d=Custom Version;setting%d=%s;", count, count, setting);
+        append_string(args, row, 128);
+        count++;
+    }
     SetPos(menu, 0.0, 44.0, 0.0, 0);
     SetOptionI(menu, TAG("ZSRT"), ZSORT_OVERLAY);
     AttachScript(menu, _, "list2", args);
@@ -2143,6 +2166,10 @@ create_group_menu(group, parent, focus, &count)
         SendMessage(menu, TAG("ENBL"), CONSOLE_MAC_ADDRESS, 2, 0, 0);
         SendMessage(menu, TAG("ENBL"), CONSOLE_DVD_PLAYER, 2, 0, 0);
         SendMessage(menu, TAG("ENBL"), CONSOLE_PS1_DRIVER, 2, 0, 0);
+        if (g_custom_version_row >= 0)
+        {
+            SendMessage(menu, TAG("ENBL"), g_custom_version_row, 2, 0, 0);
+        }
         if (scnfGetDVDProg() == 1)
         {
             SendMessage(menu, TAG("ERUP"), CONSOLE_DVD_PLAYER, 1, 0, 0);

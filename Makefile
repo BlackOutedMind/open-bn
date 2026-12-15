@@ -21,7 +21,8 @@
 #                          (docs/ssh.md); make ssh-build only builds it, into build/ssh/
 #   make format            format src/ and tests/ with the pinned clang-format
 DOCKER_USER = --user $(shell id -u):$(shell id -g) -e HOME=/tmp
-DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/work" open-bn-env
+# OPENBN_VERSION: the version of the build (tools/version.py), VERSION= when given
+DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -e OPENBN_VERSION="$(VERSION)" -v "$(CURDIR):/work" open-bn-env
 
 .PHONY: build compare test kmod deploy rollback update update-rollback update-probe release ota-config ota-serve ssh ssh-build need-ps2 format format-check env venv need-buildx sony-gcc sony-binutils small kit headers bootstrap
 
@@ -30,9 +31,11 @@ DOCKER = docker run --rm --platform linux/amd64 $(DOCKER_USER) -v "$(CURDIR):/wo
 # Check the formatting of src/ and tests/, then compile every unit and link build/bn.elf and the
 # modules of config/modules/, and compile the scripts of src/bnx/ (tools/build.py); T="<target> ..."
 # builds only those (bn, top, script, ...).
-# fetch.py runs on the host because it needs the network (third-party libraries into build/dl/).
+# fetch.py runs on the host because it needs the network (third-party libraries into build/dl/), and
+# version.py because it needs git (the version shown in System Settings, build/gen/openbn_version.h).
 build: format-check
 	@python3 tools/fetch.py
+	@OPENBN_VERSION="$(VERSION)" python3 tools/version.py >/dev/null
 	@$(DOCKER) python3 tools/build.py $(T)
 
 # Objects that differ from those built from the commit REF (default: main): the units a change touched.

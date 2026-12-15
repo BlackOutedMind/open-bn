@@ -35,6 +35,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        with:
+          # the version counts the commits of the day (tools/version.py); old file contents are not needed
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Restore the toolchain and the downloads
         id: cache

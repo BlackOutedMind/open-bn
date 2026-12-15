@@ -187,6 +187,29 @@ static void restart_handler(int sig);
 /* Set by SIGUSR2: restart the console as the menu does, at the end of the frame. */
 static volatile int s_restartRequested;
 
+/* make deploy asks for the restart by creating this file: the SIGUSR2 of
+   older deploys never reached the frame loop on the console (LinuxThreads
+   may keep SIGUSR2 for itself), so bn looks for the file twice a second. */
+#define RESTART_REQUEST_FILE "/var/run/bn.reboot"
+#define RESTART_POLL_FRAMES 30
+static int s_restartPoll;
+
+/* Removes RESTART_REQUEST_FILE (0 when done). bn runs with euid 500
+   (dropToUid), which cannot remove a file of root's /var/run, so it takes
+   root back for the unlink, as bnapp.cpp's becomeRoot does. */
+static int takeRestartRequest()
+{
+	uid_t r, e, s;
+	int rc;
+
+	if (getresuid(&r, &e, &s) != 0)
+		return unlink(RESTART_REQUEST_FILE);
+	setresuid(r, 0, s);
+	rc = unlink(RESTART_REQUEST_FILE);
+	setresuid(r, e, s);
+	return rc;
+}
+
 /* Clears the screen and hides the cursor on /dev/console and sets its mode
    (KDSETMODE: graphics when mode == 0, text otherwise), then does the same on
    /dev/tty<launcher_vt>. */
@@ -287,7 +310,8 @@ static void writeRestartMark()
 		return;
 	fp = fopen("/var/run/bn.restart", "wb");
 	if (fp) {
-		fprintf(fp, "%d %ld\n", getpid(), strtol(p, 0, 10));
+		/* third field: this bn also restarts on RESTART_REQUEST_FILE */
+		fprintf(fp, "%d %ld file\n", getpid(), strtol(p, 0, 10));
 		fclose(fp);
 	}
 }
@@ -563,6 +587,11 @@ static void appFrameLoop()
 		appGraphRun();
 		appFontRun();
 
+		if (++s_restartPoll >= RESTART_POLL_FRAMES) {
+			s_restartPoll = 0;
+			if (access(RESTART_REQUEST_FILE, F_OK) == 0 && takeRestartRequest() == 0)
+				s_restartRequested = 1;
+		}
 		if (s_restartRequested) {
 			s_restartRequested = 0;
 			bnArmReboot();

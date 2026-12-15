@@ -24,7 +24,8 @@ config    writes the URL of the version list on the console, in /opt0/bn/sysconf
           which this bn reads before Sony's encrypted BNUPDATE (default: the jsDelivr URL);
           --off removes it
 
-V defaults to OPENBN-<UTC date>.<time>-<commit>; the installed version is the first line of
+V defaults to the version of the build (tools/version.py: openbn-<yyyymmdd>.<x>, x the number of the commit
+in that UTC day in letters, a for the first), which bn shows in System Settings > Version Information; the installed version is the first line of
 /opt0/bn/sysconf/bnversion.dat, which each update writes (and make rollback puts back).
 """
 import asyncio
@@ -76,6 +77,15 @@ def raw_url(repo):
 
 
 def default_version():
+    """The version of the build (build/version.txt, tools/version.py), which bn shows as its Custom
+    Version in System Settings, or one from the date and the commit for a build without it."""
+    try:
+        with open('build/version.txt') as f:
+            built = f.read().strip()
+        if built:
+            return built
+    except OSError:
+        pass
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d.%H%M')
     try:
         commit = git('rev-parse', '--short=7', 'HEAD')

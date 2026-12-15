@@ -67,8 +67,12 @@ def repo_name(arg):
     return m.group(1)
 
 
-def jsdelivr_url(repo, scheme='http'):
-    return f'{scheme}://cdn.jsdelivr.net/gh/{repo}@{BRANCH}/bnversion.svr'
+def jsdelivr_url(repo):
+    return f'http://cdn.jsdelivr.net/gh/{repo}@{BRANCH}/bnversion.svr'
+
+
+def raw_url(repo):
+    return f'https://raw.githubusercontent.com/{repo}/{BRANCH}/bnversion.svr'
 
 
 def default_version():
@@ -269,12 +273,15 @@ def main():
         sys.exit('error: config HOST [URL | --off] [--proxy HOST:PORT] (and make venv for telnetlib3)')
     if proxy is not None and not re.match(r'^[A-Za-z0-9.-]+:[0-9]+$', proxy):
         sys.exit(f'error: --proxy {proxy}: give HOST:PORT of the proxy (an oldssl-proxy, docs/ota.md)')
-    # jsDelivr answers plain HTTP with a redirect to HTTPS, which the console cannot follow: its
-    # https:// URL works through a proxy that does the TLS for the console
-    default = jsdelivr_url(repo_name(repo), 'https' if proxy else 'http')
+    # jsDelivr answers plain HTTP with a redirect to HTTPS, which the console cannot follow. Through a
+    # proxy that does the TLS, GitHub's own raw URL: jsDelivr's has an "@" (repo@branch), which the
+    # console's URL parser takes for the end of a user name
+    default = raw_url(repo_name(repo)) if proxy else jsdelivr_url(repo_name(repo))
     url = None if '--off' in args else (hosts[1] if len(hosts) > 1 else default)
     if url is not None and not re.match(r'^https?://[^\s\']+$', url):
         sys.exit(f'error: {url}: not an http:// or https:// URL')
+    if url is not None and '@' in url.split('://', 1)[1].split('?')[0]:
+        sys.exit(f'error: {url}: the console reads the text before an "@" as a user name (use the raw.githubusercontent.com URL)')
     if url is not None and url.startswith('https://') and not proxy:
         sys.exit(f'error: {url}: the console cannot fetch https:// itself (TLS 1.0): add PROXY=<host>:<port>')
     try:

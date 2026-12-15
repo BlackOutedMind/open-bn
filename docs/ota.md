@@ -56,12 +56,14 @@ PC involved. Actions › OTA release › Run workflow starts one by hand, with r
 
 jsDelivr answers plain `http://` with a `301` redirect to `https://`, which the console's System
 Update does not follow ("failed to obtain the version"), and the console's own HTTPS stops at TLS
-1.0. With `PROXY=<host>:<port>`, `make ota-config` writes the `https://` jsDelivr URL and a line
+1.0. With `PROXY=<host>:<port>`, `make ota-config` writes GitHub's own
+`https://raw.githubusercontent.com/<owner>/<repo>/ota/bnversion.svr` and a line
 `proxy=<host>:<port>` to `/opt0/bn/sysconf/bnupdate.txt`. This `bn` then sends the requests of
-System Update for that host to the proxy in plain HTTP, as `GET https://cdn.jsdelivr.net/... HTTP/1.0`,
+System Update for that host to the proxy in plain HTTP, as `GET https://raw.githubusercontent.com/... HTTP/1.0`,
 and the proxy makes the TLS connection. An oldssl-proxy (ValdikSS, a Squid) accepts that; the CD
 lookup of the music channel uses it the same way (docs/cdinfo.md). Without a proxy, use
-`make ota-serve` below.
+`make ota-serve` below. (Not jsDelivr's `https://` URL through the proxy: its `repo@branch` has an
+`@`, which the console's URL parser takes for the end of a user name, so it asks for a wrong path.)
 
 ## Why jsDelivr, or a PC
 

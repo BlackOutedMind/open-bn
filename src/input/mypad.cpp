@@ -109,6 +109,50 @@ int myPadSetConfirm(int cross)
 	return ok ? 0 : -1;
 }
 
+/* open-bn: the mode the pads are put in (System Settings > Controller > Pad Mode),
+   PAD_MODE_FILE: '0' (or no file) pressure-sensitive when the pad has it, '1'
+   analog without pressures, '2' digital. Read once, written by myPadSetMode. */
+#define PAD_MODE_FILE "/opt0/bn/sysconf/padmode"
+
+static int s_padMode = -1;
+
+int myPadGetMode()
+{
+	if (s_padMode < 0) {
+		int fd = open_as_root(PAD_MODE_FILE, O_RDONLY);
+		char c = 0;
+
+		if (fd >= 0) {
+			if (read(fd, &c, 1) != 1)
+				c = 0;
+			close(fd);
+		}
+		s_padMode = c == '1' ? PAD_MODE_ANALOG : c == '2' ? PAD_MODE_DIGITAL : PAD_MODE_PRESSURE;
+	}
+	return s_padMode;
+}
+
+/* Writes PAD_MODE_FILE and sets the pads up again in the new mode. */
+int myPadSetMode(int mode)
+{
+	char c = (char)('0' + mode);
+	int fd, ok;
+
+	if (mode < PAD_MODE_PRESSURE || mode > PAD_MODE_DIGITAL)
+		return -1;
+	fd = open_as_root(PAD_MODE_FILE, O_WRONLY | O_CREAT | O_TRUNC);
+	if (fd < 0)
+		return -1;
+	ok = write(fd, &c, 1) == 1;
+	close(fd);
+	s_padMode = mode;
+	if (pPad0 != 0)
+		pPad0->m_state = 0;
+	if (pPad1 != 0)
+		pPad1->m_state = 0;
+	return ok ? 0 : -1;
+}
+
 /* Pad debug log: when PAD_DEBUG_FILE exists, every change of the init state,
    of the port state or of the packet mode byte is appended to PAD_DEBUG_LOG
    (at most PAD_DEBUG_MAX lines, so a looping pad cannot fill /tmp). */
@@ -347,10 +391,11 @@ void myPad::GetData(unsigned short force)
 			m_padId = m_modeInfo.result;
 		switch (m_padId) {
 		case 4:
-			m_state = 40;
+			/* open-bn: Pad Mode digital leaves a digital pad as it is */
+			m_state = myPadGetMode() == PAD_MODE_DIGITAL ? 99 : 40;
 			break;
 		case 7:
-			m_state = 70;
+			m_state = myPadGetMode() == PAD_MODE_DIGITAL ? 45 : 70;
 			break;
 		default:
 			m_state = 99;
@@ -386,8 +431,26 @@ void myPad::GetData(unsigned short force)
 		m_analog = 1;
 		m_state = 70;
 		break;
+	case 45: /* open-bn: Pad Mode digital: an analog pad back to digital, locked */
+		m_mode.offs = 0;
+		m_mode.lock = 3;
+		ioctl(m_fd, PS2PAD_IOCSETMODE, &m_mode);
+		m_retry = 0;
+		m_state = 46;
+		break;
+	case 46:
+		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_setModeStat);
+		if (s_setModeStat == 0 || s_setModeStat == 1 || ++m_retry >= 31)
+			m_state = s_setModeStat == 0 ? 0 : 99; /* again from 0: now mode 4 */
+		break;
 	case 70:
 		m_analog = 1;
+		if (myPadGetMode() == PAD_MODE_ANALOG) {
+			/* open-bn: Pad Mode analog: out of the pressure mode, if in it */
+			ioctl(m_fd, PS2PAD_IOCEXITPRESSMODE);
+			m_state = 80;
+			break;
+		}
 		ioctl(m_fd, PS2PAD_IOCPRESSMODEINFO, &s_pressModeInfo);
 		if (s_pressModeInfo != 1) {
 			m_state = 99;

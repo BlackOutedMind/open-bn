@@ -18,6 +18,7 @@
 #include "lib/resuid.h"
 #include "usbpad.h"
 #include "app/bnexec.h"
+#include "input/mypad.h"
 
 /* usbdevfs of the 2.4 kernel (linux/usbdevice_fs.h). */
 struct UsbCtrl {
@@ -132,6 +133,9 @@ struct UsbPad {
 	unsigned short buttons; /* active high */
 	unsigned char stick[4]; /* LX, LY, RX, RY, 128 = centre */
 	unsigned char l2, r2;   /* analogue triggers, 0..255 */
+	unsigned char press[12]; /* pressures as in the PS2 packet (right, left, up, down, triangle, circle,
+	                            cross, square, L1, R1, L2, R2) */
+	int hasPress;            /* press[] is read from the pad (DualShock 3) */
 	int home;               /* the PS / guide button is held */
 };
 
@@ -504,6 +508,8 @@ static void open_pad(int bus, int dev)
 	p->buttons = 0;
 	p->stick[0] = p->stick[1] = p->stick[2] = p->stick[3] = 128;
 	p->l2 = p->r2 = 0;
+	p->hasPress = 0;
+	memset(p->press, 0, sizeof p->press);
 	p->home = 0;
 	usb_log("%03d/%03d: pad type %d, interface %d, in 0x%02x, out 0x%02x, port %d", bus, dev, p->type, p->ifnum,
 	    p->epIn, p->epOut, p->port);
@@ -611,6 +617,16 @@ static void parse(UsbPad *p, const unsigned char *r, int len)
 		p->stick[3] = r[9];
 		p->l2 = len > 18 ? r[18] : (p->buttons & B_L2 ? 255 : 0);
 		p->r2 = len > 19 ? r[19] : (p->buttons & B_R2 ? 255 : 0);
+		/* bytes 14..25: the pressures of up, right, down, left, L2, R2, L1, R1,
+		   triangle, circle, cross, square */
+		if (len > 25) {
+			static const unsigned char order[12] = { 15, 17, 14, 16, 22, 23, 24, 25, 20, 21, 18, 19 };
+			int i;
+
+			for (i = 0; i < 12; i++)
+				p->press[i] = r[order[i]];
+			p->hasPress = 1;
+		}
 		break;
 	case PAD_DS4:
 		if (len < 10 || r[0] != 0x01)
@@ -801,7 +817,7 @@ int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int s
 	static const unsigned short press[12] = { B_RIGHT, B_LEFT, B_UP, B_DOWN, B_TRIANGLE, B_CIRCLE, B_CROSS,
 		B_SQUARE, B_L1, B_R1, B_L2, B_R2 };
 	UsbPad *p = 0;
-	int i;
+	int i, mode = myPadGetMode();
 
 	for (i = 0; i < MAX_PADS; i++)
 		if (s_pads[i].fd >= 0 && s_pads[i].port == port)
@@ -816,6 +832,8 @@ int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int s
 		held =
 		    (held & ~(B_CIRCLE | B_CROSS)) | (held & B_CIRCLE ? B_CROSS : 0) | (held & B_CROSS ? B_CIRCLE : 0);
 	*buttons &= ~held;
+	if (mode == PAD_MODE_DIGITAL)
+		return 1; /* Pad Mode digital: buttons only */
 	if (deflected(p->stick[2], p->stick[3])) {
 		analog[0] = p->stick[2];
 		analog[1] = p->stick[3];
@@ -823,6 +841,16 @@ int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int s
 	if (deflected(p->stick[0], p->stick[1])) {
 		analog[2] = p->stick[0];
 		analog[3] = p->stick[1];
+	}
+	if (mode == PAD_MODE_PRESSURE && p->hasPress) {
+		/* the DualShock 3's own pressures (circle and cross swapped with the buttons) */
+		for (i = 0; i < 12; i++) {
+			int j = !swap ? i : i == 5 ? 6 : i == 6 ? 5 : i;
+
+			if (p->press[j] > analog[4 + i])
+				analog[4 + i] = p->press[j];
+		}
+		return 1;
 	}
 	for (i = 0; i < 12; i++)
 		if (held & press[i])
@@ -832,4 +860,15 @@ int UsbPad_Merge(int port, unsigned short *buttons, unsigned char *analog, int s
 	if (p->r2 > analog[15])
 		analog[15] = p->r2;
 	return 1;
+}
+
+const char *UsbPad_Name(int port)
+{
+	static const char *names[] = { "USB pad", "DualShock 3", "DualShock 4", "DualSense", "Xbox 360" };
+	int i;
+
+	for (i = 0; i < MAX_PADS; i++)
+		if (s_pads[i].fd >= 0 && s_pads[i].port == port)
+			return s_pads[i].type >= 1 && s_pads[i].type <= 4 ? names[s_pads[i].type] : names[0];
+	return 0;
 }

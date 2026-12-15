@@ -388,9 +388,6 @@ const CONSOLE_AUTO_DIAG = 4;
 /* open-bn: the row of the Custom Version, after the items of sysconf.xml in the console group (Version
  * Information), whatever their number: set by create_group_menu, -1 until then. */
 new g_custom_version_row = -1;
-/* open-bn: the row of the Confirm Button of the pads (padGetConfirm), before the Custom Version; -1 until
- * create_group_menu adds it. */
-new g_confirm_row = -1;
 
 /* The text of the Confirm Button for cross (1) or circle (0). */
 confirm_text(cross, text[], maxlen)
@@ -430,6 +427,59 @@ new g_group_images[10][8] = {
     "sysconf_img_0", "sysconf_img_1", "sysconf_img_2", "sysconf_img_3", "sysconf_img_4",
     "sysconf_img_5", "sysconf_img_6", "sysconf_img_7", "sysconf_img_8", "sysconf_img_9"
 };
+
+/* open-bn: the rows of the two items added after those of sysconf.xml in the menu of the groups: Controller
+ * (DS3 Test, Pad Mode) and Restart/Turn Off. Set by add_openbn_items. */
+new g_controller_row = -1;
+new g_power_row = -1;
+
+/* Adds an item with that label at the end of the menu of the groups; returns its row. */
+add_menu_item(label[], row)
+{
+    new node = domFindTag(domRoot(), "menu", "sysconf_menu", 0);
+    if (node)
+    {
+        node = domAddTag(node, "item");
+        if (node)
+        {
+            domSetData(node, "value", label);
+            domSetData(node, "openbn", "1");
+            return row;
+        }
+    }
+    return -1;
+}
+
+/* open-bn: adds Controller and Restart/Turn Off to the menu of the groups (count: its items); returns the new
+ * count. */
+add_openbn_items(count)
+{
+    g_controller_row = add_menu_item("Controller", count);
+    if (g_controller_row >= 0)
+    {
+        count++;
+    }
+    g_power_row = add_menu_item("Restart / Turn Off", count);
+    if (g_power_row >= 0)
+    {
+        count++;
+    }
+    return count;
+}
+
+/* The image beside the menu of the groups for a row. */
+row_image(row)
+{
+    if (row == g_controller_row)
+    {
+        return GROUP_CONTROLLER;
+    }
+    if (row == g_power_row)
+    {
+        return GROUP_CONSOLE;
+    }
+    return row_group(row);
+}
 
 /* Whether the menu of the groups has the remote control: without it, the groups after it move up one row. */
 new g_remote_shown = 1;
@@ -494,10 +544,6 @@ get_setting_text(group, sub, item, value, text[], maxlen)
                         if (item == g_custom_version_row)
                         {
                             sverGetCustomVer(text);
-                        }
-                        else if (item == g_confirm_row)
-                        {
-                            confirm_text(padGetConfirm(), text, maxlen);
                         }
                         else
                         {
@@ -1008,10 +1054,22 @@ main()
         }
         g_remote_shown = 0;
     }
+    /* open-bn: the items an earlier visit added, if the page kept them, go first (added again below) */
+    for (new node = find_menu_item("sysconf_menu", 0); node; )
+    {
+        new mark[4];
+        new next = domNext(node, "item");
+        if (domGetData(node, "openbn", mark, 4) > 0)
+        {
+            domRemoveTag(node);
+        }
+        node = next;
+    }
     for (new node = find_menu_item("sysconf_menu", 0); node; node = domNext(node, "item"))
     {
         group_count++;
     }
+    group_count = add_openbn_items(group_count);
     start_top_page(0);
     if (scnfRead() < 0)
     {
@@ -1095,7 +1153,7 @@ main()
             if (shown_group != cursor)
             {
                 new url[256];
-                get_tag_attr("IMG", g_group_images[row_group(cursor)], "src", url, 256);
+                get_tag_attr("IMG", g_group_images[row_image(cursor)], "src", url, 256);
                 SendMessageStr(window, TAG("IMAG"), url);
                 shown_group = cursor;
             }
@@ -1127,7 +1185,18 @@ main()
                         SendMessage(menu, TAG("FADE"), 0, float(300), 0, 0);
                         SendMessageStr(title, TAG("UTF8"), "");
                         wait_ms(300);
-                        run_group(row_group(a), scroll_bar, focus, window);
+                        if (a == g_controller_row)
+                        {
+                            run_controller_menu(scroll_bar, focus, title, window);
+                        }
+                        else if (a == g_power_row)
+                        {
+                            run_power_menu(scroll_bar, focus, title);
+                        }
+                        else
+                        {
+                            run_group(row_group(a), scroll_bar, focus, window);
+                        }
                         SendMessage(menu, TAG("FADE"), 1.0, float(400), 0, 0);
                         {
                             new text[64];
@@ -1423,14 +1492,7 @@ run_group(group, scroll_bar, focus, window)
                                     }
                                     default:
                                     {
-                                        if (a == g_confirm_row)
-                                        {
-                                            run_confirm_menu(scroll_bar, focus, title);
-                                        }
-                                        else
-                                        {
-                                            sleep;
-                                        }
+                                        sleep;
                                     }
                                 }
                             }
@@ -1880,21 +1942,21 @@ run_value_menu(group, item, scroll_bar, focus, title)
 }
 
 /*
- * open-bn: run_value_menu for the Confirm Button row: Circle or Cross for the pads, written to
- * /opt0/bn/sysconf/padswap (padSetConfirm). The System Settings' own [pad] enter is left as it is: it also
- * swaps the button names on the screen, which a language pack drawing cross as Enter already shows.
+ * open-bn: a list of choices (list, args: its buttons) under the heading, until the circle (returns the row) or
+ * the cross (returns -1).
  */
-run_confirm_menu(scroll_bar, focus, title)
+choose_list(scroll_bar, focus, title, heading[], args[], cursor)
 {
     new menu = CreateNull(title);
+    new chosen = -1;
     SetPos(menu, 0.0, 44.0, 0.0, 0);
     SetOptionI(menu, TAG("ZSRT"), ZSORT_OVERLAY);
-    AttachScript(menu, _, "list", "interval=28.0;fontsize=15;visible=7;btn0=Circle (O);btn1=Cross (X);");
+    AttachScript(menu, _, "list", args);
     SetPubVar(menu, "manager", Self());
     SetPubVar(menu, "focus", focus);
     SetPubVar(menu, "padhelp", PADHELP_CROSS);
-    SetPubVar(menu, "cursor", padGetConfirm());
-    SendMessageStr(title, TAG("UTF8"), "Confirm Button");
+    SetPubVar(menu, "cursor", cursor);
+    SendMessageStr(title, TAG("UTF8"), heading);
     SendMessage(menu, TAG("FADE"), 1.0, float(400), 0, 0);
     SendMessage(scroll_bar, TAG("FADE"), 0, float(400), 0, 0);
     wait_ms(400);
@@ -1920,7 +1982,7 @@ run_confirm_menu(scroll_bar, focus, title)
                 if (b == TAG("RRGT"))
                 {
                     sndSePlay(SE_DECIDE);
-                    padSetConfirm(a);
+                    chosen = a;
                     break;
                 }
                 else if (b == TAG("RDWN"))
@@ -1938,6 +2000,257 @@ run_confirm_menu(scroll_bar, focus, title)
     SendMessage(menu, TAG("FADE"), 0, float(300), 0, 0);
     wait_ms(300);
     Destroy(menu);
+    return chosen;
+}
+
+/* open-bn: the menu of the confirm button of the pads, circle or cross (padSetConfirm). */
+run_confirm_menu(scroll_bar, focus, title)
+{
+    new a = choose_list(scroll_bar, focus, title, "Confirm Button",
+        "interval=28.0;fontsize=15;visible=7;btn0=Circle (O);btn1=Cross (X);", padGetConfirm());
+    if (a >= 0)
+    {
+        padSetConfirm(a);
+    }
+}
+
+/* open-bn: the name of a Pad Mode (padGetMode). */
+pad_mode_text(mode, text[], maxlen)
+{
+    if (mode == 1)
+    {
+        copy_string(text, "Analog", maxlen);
+    }
+    else if (mode == 2)
+    {
+        copy_string(text, "Digital", maxlen);
+    }
+    else
+    {
+        copy_string(text, "Pressure-sensitive", maxlen);
+    }
+}
+
+/* open-bn: the menu of the Pad Mode: the mode the pads are put in. */
+run_pad_mode_menu(scroll_bar, focus, title)
+{
+    new a = choose_list(scroll_bar, focus, title, "Pad Mode",
+        "interval=28.0;fontsize=15;visible=7;btn0=Pressure-sensitive;btn1=Analog;btn2=Digital;", padGetMode());
+    if (a >= 0)
+    {
+        padSetMode(a);
+    }
+}
+
+/* open-bn: System Settings > Controller: Confirm Button, Pad Mode, DS3 Test. */
+run_controller_menu(scroll_bar, focus, title, window)
+{
+    for (new cursor = 0; ; )
+    {
+        new confirm[32];
+        new mode[32];
+        new args[256];
+        confirm_text(padGetConfirm(), confirm, 32);
+        pad_mode_text(padGetMode(), mode, 32);
+        sprintf(args, "interval=28.0;fontsize=15;visible=7;btn0=Confirm Button: %s;btn1=Pad Mode: %s;btn2=DS3 Test;",
+            confirm, mode);
+        cursor = choose_list(scroll_bar, focus, title, "Controller", args, cursor);
+        switch (cursor)
+        {
+            case 0:
+            {
+                run_confirm_menu(scroll_bar, focus, title);
+            }
+            case 1:
+            {
+                run_pad_mode_menu(scroll_bar, focus, title);
+            }
+            case 2:
+            {
+                run_pad_test(title, window);
+            }
+            default:
+            {
+                break;
+            }
+        }
+    }
+}
+
+const PAD_TEST_LINES = 14;
+
+/* The name of the packet mode byte of a pad. */
+pad_packet_mode(byte, text[], maxlen)
+{
+    if (byte == 0x79)
+    {
+        copy_string(text, "pressure-sensitive", maxlen);
+    }
+    else if (byte == 0x73)
+    {
+        copy_string(text, "analog", maxlen);
+    }
+    else if (byte == 0x41)
+    {
+        copy_string(text, "digital", maxlen);
+    }
+    else
+    {
+        sprintf(text, "mode 0x%x", byte);
+    }
+}
+
+/* The text of the lines of one port (7 lines from line) for the DS3 Test. */
+pad_test_port(port, lines[][], line, swap)
+{
+    new data[18];
+    new kind = padTestGet(port, data);
+    new usb[32];
+    new mode[32];
+    padTestName(port, usb);
+    if (kind == 0)
+    {
+        sprintf(lines[line], "Port %d: no pad", port + 1);
+        for (new i = 1; i < 7; i++)
+        {
+            lines[line + i][0] = 0;
+        }
+        return;
+    }
+    if (kind & 1)
+    {
+        pad_packet_mode(data[0], mode, 32);
+    }
+    else
+    {
+        pad_mode_text(padGetMode(), mode, 32);
+    }
+    if (kind == 3)
+    {
+        sprintf(lines[line], "Port %d: pad in the port (%s) + USB %s", port + 1, mode, usb);
+    }
+    else if (kind == 2)
+    {
+        sprintf(lines[line], "Port %d: USB %s (%s)", port + 1, usb, mode);
+    }
+    else
+    {
+        sprintf(lines[line], "Port %d: pad in the port (%s)", port + 1, mode);
+    }
+    /* the buttons as they are on the pad: the confirm swap undone */
+    new buttons = data[1];
+    new circle = data[2 + 4 + 5];
+    new cross = data[2 + 4 + 6];
+    if (swap)
+    {
+        new b = buttons & ~0x6000;
+        if (buttons & 0x2000)
+        {
+            b |= 0x4000;
+        }
+        if (buttons & 0x4000)
+        {
+            b |= 0x2000;
+        }
+        buttons = b;
+        new t = circle;
+        circle = cross;
+        cross = t;
+    }
+    new names[16][4] = {
+        "Sel", "L3", "R3", "St", "Up", "Rt", "Dn", "Lt", "L2", "R2", "L1", "R1", "Tri", "O", "X", "Sq"
+    };
+    new held[128];
+    copy_string(held, "Held:", 128);
+    for (new i = 0; i < 16; i++)
+    {
+        if (buttons & (1 << i))
+        {
+            append_string(held, " ", 128);
+            append_string(held, names[i], 128);
+        }
+    }
+    copy_string(lines[line + 1], held, 128);
+    sprintf(lines[line + 2], "Left stick %d, %d   Right stick %d, %d", data[4], data[5], data[2], data[3]);
+    sprintf(lines[line + 3], "Up %d  Down %d  Left %d  Right %d", data[8], data[9], data[7], data[6]);
+    sprintf(lines[line + 4], "Triangle %d  Circle %d  Cross %d  Square %d", data[10], circle, cross, data[13]);
+    sprintf(lines[line + 5], "L1 %d  R1 %d  L2 %d  R2 %d", data[14], data[15], data[16], data[17]);
+    lines[line + 6][0] = 0;
+}
+
+/*
+ * open-bn: System Settings > Controller > DS3 Test: the buttons, sticks and pressures (0..255) the pads of both
+ * ports give, live, until Select and Start are held together.
+ */
+run_pad_test(title, window)
+{
+    new labels[PAD_TEST_LINES];
+    new lines[PAD_TEST_LINES][128];
+    SendMessageStr(title, TAG("UTF8"), "DS3 Test");
+    for (new i = 0; i < PAD_TEST_LINES; i++)
+    {
+        labels[i] = CreateLabelShadow(window);
+        SetOptionP(labels[i], TAG("SCL4"), g_shadow_colors, 4);
+        SetOptionI(labels[i], TAG("SX64"), 2 * 64);
+        SetOptionI(labels[i], TAG("SY64"), 2 * 64);
+        SetPos(labels[i], -175.0, -100.0 + 16.0 * i, 0.0, 0);
+        SetColor(labels[i], 1.0, 1.0, 1.0, 1.0);
+        SetOptionI(labels[i], TAG("FONT"), FontID(0));
+        SetOptionI(labels[i], TAG("FSIZ"), 12);
+        SetOptionI(labels[i], TAG("ZSRT"), ZSORT_OVERLAY);
+    }
+    new swap = padGetConfirm();
+    new held_frames = 0;
+    for (new frame = 0; ; frame++)
+    {
+        new data[18];
+        new both = 0;
+        if (padTestGet(0, data) && (data[1] & 0x0009) == 0x0009)
+        {
+            both = 1;
+        }
+        if (padTestGet(1, data) && (data[1] & 0x0009) == 0x0009)
+        {
+            both = 1;
+        }
+        held_frames = both ? held_frames + 1 : 0;
+        if (held_frames >= 30)
+        {
+            break;
+        }
+        if (frame % 3 == 0)
+        {
+            pad_test_port(0, lines, 0, swap);
+            pad_test_port(1, lines, 7, swap);
+            copy_string(lines[13], "Hold Select + Start to go back", 128);
+            for (new i = 0; i < PAD_TEST_LINES; i++)
+            {
+                SetOptionS(labels[i], TAG("UTF8"), lines[i]);
+            }
+        }
+        sleep;
+    }
+    sndSePlay(SE_CANCEL);
+    for (new i = 0; i < PAD_TEST_LINES; i++)
+    {
+        Destroy(labels[i]);
+    }
+    SendMessageStr(title, TAG("UTF8"), "");
+}
+
+/* open-bn: System Settings > Restart / Turn Off. */
+run_power_menu(scroll_bar, focus, title)
+{
+    new a = choose_list(scroll_bar, focus, title, "Restart / Turn Off",
+        "interval=28.0;fontsize=15;visible=7;btn0=Restart;btn1=Turn Off;", 0);
+    if (a == 0)
+    {
+        sysRestart();
+    }
+    else if (a == 1)
+    {
+        sysPowerOff();
+    }
 }
 
 /* Same as run_value_menu for an item of a subgroup. */
@@ -2179,18 +2492,18 @@ create_main_menu(parent, focus)
 {
     new menu = CreateNull(parent);
     new i;
-    new args[128];
-    new labels[11][64];
-    copy_string(args, "interval=28.0;fontsize=15;visible=5;", 128);
+    new args[512];
+    new labels[13][64];
+    copy_string(args, "interval=28.0;fontsize=15;visible=5;", 512);
     new node = domFindTag(domRoot(), "menu", "sysconf_menu", 0);
     node = domFirstChild(node, "item");
     i = 0;
-    for (; node; node = domNext(node, "item"), i++)
+    for (; node && i < 13; node = domNext(node, "item"), i++)
     {
         domGetData(node, "value", labels[i], 64);
-        new button[64];
+        new button[80];
         sprintf(button, "btn%d=%s;", i, labels[i]);
-        append_string(args, button, 128);
+        append_string(args, button, 512);
         sleep;
     }
     SetPos(menu, 0.0, 44.0, 0.0, 0);
@@ -2231,17 +2544,6 @@ create_group_menu(group, parent, focus, &count)
         sleep;
     }
     count = i;
-    if (GROUP_CONSOLE == group && count < 9)
-    {
-        /* open-bn: the confirm button of the pads, after the items of sysconf.xml */
-        g_confirm_row = count;
-        new setting[64];
-        confirm_text(padGetConfirm(), setting, 64);
-        new row[128];
-        sprintf(row, "title%d=Confirm Button;setting%d=%s;", count, count, setting);
-        append_string(args, row, 128);
-        count++;
-    }
     if (GROUP_CONSOLE == group && count < 10)
     {
         /* open-bn: the version of this build, last */

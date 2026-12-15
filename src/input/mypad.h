@@ -109,6 +109,13 @@ public:
 int myPadGetConfirm();
 int myPadSetConfirm(int cross);
 
+/* open-bn: the mode the pads are put in (System Settings > Controller). */
+#define PAD_MODE_PRESSURE 0 /* pressure-sensitive buttons when the pad has them */
+#define PAD_MODE_ANALOG 1
+#define PAD_MODE_DIGITAL 2
+int myPadGetMode();
+int myPadSetMode(int mode);
+
 /* The pads of port 0 and port 1 (jobinit2.cpp); 0 when not opened. */
 extern myPad *pPad0;
 extern myPad *pPad1;

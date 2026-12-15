@@ -32,6 +32,13 @@
 #include "bntime.h"
 #include "openbn_version.h" /* build/gen/, tools/version.py */
 #include "input/mypad.h"
+#include "input/usbpad.h"
+#include "app/bnexec.h"
+#include <signal.h>
+#include <sys/reboot.h>
+#ifndef RB_POWER_OFF
+#define RB_POWER_OFF 0x4321fedc
+#endif
 #include "thread/thposixthread.h"
 #include "thread/thjob.h"
 
@@ -1427,6 +1434,102 @@ static cell AMX_NATIVE_CALL n_padSetConfirm(AMX *amx, cell *params)
 	return myPadSetConfirm(params[1]);
 }
 
+/* padGetMode(): the mode the pads are put in, 0 pressure, 1 analog, 2 digital (mypad.cpp). */
+static cell AMX_NATIVE_CALL n_padGetMode(AMX *amx, cell *params)
+{
+	return myPadGetMode();
+}
+
+/* padSetMode(mode): sets it (/opt0/bn/sysconf/padmode) and sets the pads up again; 0 or -1. */
+static cell AMX_NATIVE_CALL n_padSetMode(AMX *amx, cell *params)
+{
+	return myPadSetMode(params[1]);
+}
+
+/* padTestGet(port, data[18]): what the pad of port 0 or 1 gives now: data[0] the mode byte
+   of its packets (0x41 digital, 0x73 analog, 0x79 pressures), data[1] the buttons (PAD_*,
+   pressed = 1, a USB pad merged), data[2..17] RX RY LX LY and the 12 pressures (right, left,
+   up, down, triangle, circle, cross, square, L1, R1, L2, R2). Returns 0 with no pad, 1 for
+   a pad in the port, 2 for a USB pad only, 3 for both. */
+static cell AMX_NATIVE_CALL n_padTestGet(AMX *amx, cell *params)
+{
+	myPad *p = params[1] == 0 ? pPad0 : params[1] == 1 ? pPad1 : 0;
+	cell *data;
+	int i, r = 0;
+
+	if (!amx_addr_ok(amx, params[2], params[2] + 18 * sizeof(cell))) {
+		amx_RaiseError(amx, 5);
+		return 0;
+	}
+	amx_GetAddr(amx, params[2], &data);
+	for (i = 0; i < 18; i++)
+		data[i] = 0;
+	if (p == 0)
+		return 0;
+	if (p->m_readMode == 1)
+		r |= 1;
+	if (UsbPad_Name(params[1]) != 0)
+		r |= 2;
+	data[0] = (r & 1) ? p->m_bufMode : 0;
+	data[1] = p->m_buttons[0].w;
+	for (i = 0; i < 16; i++)
+		data[2 + i] = p->m_neutral[i];
+	return r;
+}
+
+/* padTestName(port, name[]): the kind of USB pad on the port, "" with none. */
+static cell AMX_NATIVE_CALL n_padTestName(AMX *amx, cell *params)
+{
+	const char *name = UsbPad_Name(params[1]);
+	cell *cptr;
+
+	if (name == 0)
+		name = "";
+	if (!amx_addr_ok(amx, params[2], params[2] + strlen(name) + 1)) {
+		amx_RaiseError(amx, 5);
+		return 0;
+	}
+	amx_GetAddr(amx, params[2], &cptr);
+	amx_SetString(cptr, (char *)name, 1);
+	return 0;
+}
+
+/* sysRestart(): restarts the console as the System Update does (bnArmReboot). */
+static cell AMX_NATIVE_CALL n_sysRestart(AMX *amx, cell *params)
+{
+	bnArmReboot();
+	return 0;
+}
+
+/* sysPowerOff(): turns the console off as its power button does: SIGPWR to init, which
+   shuts PSBBN down. If the console is still on 15 seconds later, a child process turns
+   it off itself (reboot(RB_POWER_OFF): the kernel syncs, stops the drivers and has the
+   SBIOS cut the power). Returns -1 when it cannot become root. */
+static cell AMX_NATIVE_CALL n_sysPowerOff(AMX *amx, cell *params)
+{
+	uid_t r, e, s;
+	pid_t pid;
+
+	getresuid(&r, &e, &s);
+	if (setresuid(0, 0, 0) < 0)
+		return -1;
+	sync();
+	pid = fork();
+	if (pid == 0) {
+		int fd;
+
+		for (fd = 3; fd < 256; fd++)
+			close(fd);
+		sleep(15);
+		sync();
+		reboot(RB_POWER_OFF);
+		_exit(0);
+	}
+	kill(1, SIGPWR);
+	setresuid(r, e, s);
+	return 0;
+}
+
 static int cnf_parseVersion(char *s, int *maj, int *min);
 static int cnf_cmpVersion(int aMaj, int aMin, int bMaj, int bMin);
 
@@ -2135,6 +2238,12 @@ AMX_NATIVE_INFO smallext_syscnf[] = {
 	{ "sverGetCustomVer", n_sverGetCustomVer },
 	{ "padGetConfirm", n_padGetConfirm },
 	{ "padSetConfirm", n_padSetConfirm },
+	{ "padGetMode", n_padGetMode },
+	{ "padSetMode", n_padSetMode },
+	{ "padTestGet", n_padTestGet },
+	{ "padTestName", n_padTestName },
+	{ "sysRestart", n_sysRestart },
+	{ "sysPowerOff", n_sysPowerOff },
 	{ "scnfSetDateTime", n_scnfSetDateTime },
 	{ "scnfSetSystemOption", n_scnfSetSystemOption },
 	{ "scnfSync", n_scnfSync },

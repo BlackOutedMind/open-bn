@@ -1276,38 +1276,60 @@ void skbcore_move_cursor(SkbKey *k, int dx, int dy)
 	k->repeatCt = 0;
 }
 
+/* open-bn: Triangle was pressed with L2 (symbols), so its repeats type no space. */
+static int g_triangleChord;
+
+/* Cursor left or right (FEP_KEY_LEFT or FEP_KEY_RIGHT) on the key row `code`. */
+static void skbcore_pad_cursor(SkbKey *k, int code, int key, int press, int repeat, int release, int bit)
+{
+	if (press & bit)
+		skb_row_set_flag(k, code, SKB_ROW_PRESSED);
+	if (repeat & bit) {
+		textimsub_sound(TEXTIM_SE_MOVE);
+		skb_row_set_flag(k, code, SKB_ROW_PRESSED);
+		if (SKB_LAYOUT_CONVERTS(k->layout))
+			fepmain_sendkey((k->mode & SKB_MODE_SHIFT) ? FEP_KEY_SHIFT | key : key);
+		else
+			fepmain_recvkey((k->mode & SKB_MODE_SHIFT) ? FEP_KEY_SHIFT | key : key);
+	}
+	if (release & bit)
+		skb_row_clr_flag(k, code, SKB_ROW_PRESSED);
+}
+
 /*
  * Pad input common to all layouts: turns the three button sets (press, repeat, release)
- * into actions on the special rows of the keyboard. The current buttons (cur) are
- * not used.
+ * into actions on the special rows of the keyboard. cur is the buttons held.
+ *
+ * open-bn: the buttons of the PS4's keyboard: L1/R1 move the cursor, R2 toggles caps,
+ * L2+Triangle switches to the numbers and symbols and back, L2 is Shift while held,
+ * Triangle space, Square backspace (Sony's: R1 Shift, L2/R2 cursor). L1, R1, L2 and
+ * R2 reach here together with one other button (textim_send_key).
  */
 void skbcore_updatepad_common(SkbKey *k, int cur, int press, int repeat, int release)
 {
 	int pressSelect;
-	int pressL2, repeatL2, releaseL2;
-	int pressR2, repeatR2, releaseR2;
 	int pressTriangle, repeatTriangle, releaseTriangle;
 	int pressSquare, repeatSquare, releaseSquare;
 
-	(void)cur;
-
-	if (press & TEXTIM_PAD_R1) {
+	if (press & TEXTIM_PAD_L2) {
 		textimsub_sound(TEXTIM_SE_KEY);
 		skbcore_push_shift(k, 0);
 	}
-	if (repeat & TEXTIM_PAD_R1)
+	if (repeat & TEXTIM_PAD_L2)
 		skbcore_push_shift(k, 0);
-	if (release & TEXTIM_PAD_R1) {
+	if (release & TEXTIM_PAD_L2) {
 		skbcore_push_shift(k, 0);
 		skbcore_release_shift(k, 0);
 	}
 
-	pressL2 = press & TEXTIM_PAD_L2;
-	repeatL2 = repeat & TEXTIM_PAD_L2;
-	releaseL2 = release & TEXTIM_PAD_L2;
-	pressR2 = press & TEXTIM_PAD_R2;
-	repeatR2 = repeat & TEXTIM_PAD_R2;
-	releaseR2 = release & TEXTIM_PAD_R2;
+	skbcore_pad_cursor(k, SKB_CODE_LEFT, FEP_KEY_LEFT, press, repeat, release, TEXTIM_PAD_L1);
+	skbcore_pad_cursor(k, SKB_CODE_RIGHT, FEP_KEY_RIGHT, press, repeat, release, TEXTIM_PAD_R1);
+
+	if (press & TEXTIM_PAD_R2) {
+		textimsub_sound(TEXTIM_SE_KEY);
+		skbcore_push_shift(k, 1);
+	}
+
 	pressTriangle = press & TEXTIM_PAD_TRIANGLE;
 	repeatTriangle = repeat & TEXTIM_PAD_TRIANGLE;
 	releaseTriangle = release & TEXTIM_PAD_TRIANGLE;
@@ -1316,33 +1338,18 @@ void skbcore_updatepad_common(SkbKey *k, int cur, int press, int repeat, int rel
 	releaseSquare = release & TEXTIM_PAD_SQUARE;
 	pressSelect = press & TEXTIM_PAD_SELECT;
 
-	if (pressL2) {
-		skb_row_set_flag(k, SKB_CODE_LEFT, SKB_ROW_PRESSED);
-	}
-	if (repeatL2) {
-		textimsub_sound(TEXTIM_SE_MOVE);
-		skb_row_set_flag(k, SKB_CODE_LEFT, SKB_ROW_PRESSED);
-		if (SKB_LAYOUT_CONVERTS(k->layout))
-			fepmain_sendkey((k->mode & SKB_MODE_SHIFT) ? FEP_KEY_SHIFT | FEP_KEY_LEFT : FEP_KEY_LEFT);
-		else
-			fepmain_recvkey((k->mode & SKB_MODE_SHIFT) ? FEP_KEY_SHIFT | FEP_KEY_LEFT : FEP_KEY_LEFT);
-	}
-	if (releaseL2) {
-		skb_row_clr_flag(k, SKB_CODE_LEFT, SKB_ROW_PRESSED);
-	}
-	if (pressR2) {
-		skb_row_set_flag(k, SKB_CODE_RIGHT, SKB_ROW_PRESSED);
-	}
-	if (repeatR2) {
-		textimsub_sound(TEXTIM_SE_MOVE);
-		skb_row_set_flag(k, SKB_CODE_RIGHT, SKB_ROW_PRESSED);
-		if (SKB_LAYOUT_CONVERTS(k->layout))
-			fepmain_sendkey((k->mode & SKB_MODE_SHIFT) ? FEP_KEY_SHIFT | FEP_KEY_RIGHT : FEP_KEY_RIGHT);
-		else
-			fepmain_recvkey((k->mode & SKB_MODE_SHIFT) ? FEP_KEY_SHIFT | FEP_KEY_RIGHT : FEP_KEY_RIGHT);
-	}
-	if (releaseR2) {
-		skb_row_clr_flag(k, SKB_CODE_RIGHT, SKB_ROW_PRESSED);
+	if (pressTriangle)
+		g_triangleChord = (cur & TEXTIM_PAD_L2) != 0;
+	if (g_triangleChord) {
+		if (pressTriangle) {
+			k->repeatCt = 0;
+			/* switches the keyboard: k is no longer the current one */
+			skbmain_symbols_toggle();
+			return;
+		}
+		if (releaseTriangle)
+			g_triangleChord = 0;
+		pressTriangle = repeatTriangle = releaseTriangle = 0;
 	}
 	if (pressTriangle) {
 		skbcore_on_state_key(k, g_skbSeqA, 2);

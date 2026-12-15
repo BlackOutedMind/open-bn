@@ -25,6 +25,7 @@ int skbmain_checkshownhelp(void);
 int skbmain_checkpressr1(void);
 void skbmain_move(int x, int y, int flag);
 void skbmain_modebar_next(void);
+void skbmain_symbols_toggle(void);
 void skbmain_modebar_getmode(int *keyboard, int *qwerty);
 void skbmain_abcqwerty(void);
 void skbmain_abcqwerty_2s(int qwerty);

@@ -152,9 +152,16 @@ fi
 RESTART = r'''P=$(cat /var/run/bn.pid 2>/dev/null)
 [ -n "$P" ] || exit 1
 set -- $(cat /var/run/bn.restart 2>/dev/null)
-M=$1; T=$2
+M=$1; T=$2; F=$3
 set -- $(cat /proc/$P/stat 2>/dev/null)
 [ "$M" = "$P" ] && [ -n "$T" ] && [ "$T" = "${22}" ] || exit 1
+if [ "$F" = file ]; then
+  rm -f /var/run/bn.reboot.new && : > /var/run/bn.reboot.new && mv /var/run/bn.reboot.new /var/run/bn.reboot
+  # bn looks for the file twice a second: it is gone once bn took the request
+  for i in 1 2 3 4 5 6 7 8 9 10; do [ -e /var/run/bn.reboot ] || exit 0; sleep 1; done
+  rm -f /var/run/bn.reboot
+  exit 2
+fi
 kill -USR2 $P
 '''
 
@@ -229,8 +236,10 @@ async def main_async(host, parts, rollback, reboot):
                      'what was done before the error stays, run it again or make rollback')
         # /sbin/reboot from a shell leaves the PS2 on a black screen: PSBBN restarts by loading a
         # program through /dev/akmem first (bn_do_reboot, src/app/bnexec.cpp). A bn of this tree
-        # does that on SIGUSR2, and says so in /var/run/bn.restart ("<pid> <start time>"); an older
-        # bn would die of the signal, so it is sent only when the file matches the running bn.
+        # does that when /var/run/bn.reboot appears (it removes the file), and says so in
+        # /var/run/bn.restart ("<pid> <start time> file"). Without "file" the running bn only takes
+        # SIGUSR2, which did not reach it on the console; one with no matching file would die of the
+        # signal, so nothing is sent then.
         await s.run('sync')
         if reboot:
             with open(f'{BUILD}/{SCRIPT}', 'w', newline='\n') as f:
@@ -240,8 +249,9 @@ async def main_async(host, parts, rollback, reboot):
             if rc == 0:
                 print('restart    the console is restarting (as from the PSBBN menu)')
                 return 0
-        print('restart    not done: restart the console from the PSBBN menu, or power it off and on')
-        print('           (the running bn cannot restart it on request; a bn of this tree can)')
+        print('restart    not done: restart the console from the PSBBN menu, hold the PS button of a USB pad,')
+        print('           or power it off and on (the running bn cannot restart it on request; the one just')
+        print('           deployed can, from the next deploy on)')
     finally:
         try:
             s.writer.write(b'exit\r\n')

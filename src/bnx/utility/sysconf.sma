@@ -571,10 +571,38 @@ get_setting_text(group, sub, item, value, text[], maxlen)
                 }
             }
         }
+        case GROUP_SCREEN:
+        {
+            if (item == SCREEN_SIZE)
+            {
+                screen_size_text(value, text, maxlen);
+            }
+            else
+            {
+                get_value_text(group, SUBGROUP_NONE, item, value, text, maxlen);
+            }
+        }
         default:
         {
             get_value_text(group, SUBGROUP_NONE, item, value, text, maxlen);
         }
+    }
+}
+
+/* The text of a TV type (open-bn: the language pack has the item, greyed out, but not always its values). */
+screen_size_text(value, text[], maxlen)
+{
+    if (value == 2)
+    {
+        copy_string(text, "16:9", maxlen);
+    }
+    else if (value == 1)
+    {
+        copy_string(text, "Full Screen", maxlen);
+    }
+    else
+    {
+        copy_string(text, "4:3", maxlen);
     }
 }
 
@@ -1520,7 +1548,7 @@ run_group(group, scroll_bar, focus, window)
                                 {
                                     case SCREEN_SIZE:
                                     {
-                                        sleep;
+                                        run_screen_size_menu(scroll_bar, focus, title);
                                     }
                                     default:
                                     {
@@ -2032,6 +2060,21 @@ pad_mode_text(mode, text[], maxlen)
 }
 
 /* open-bn: the menu of the Pad Mode: the mode the pads are put in. */
+/* open-bn: the TV type, which Sony greyed out. bn draws its scene for it (src/scene/camera.cpp), and the console
+   settings keep it for games. */
+run_screen_size_menu(scroll_bar, focus, title)
+{
+    new a = choose_list(scroll_bar, focus, title, "TV Type", "interval=28.0;fontsize=15;visible=7;btn0=4:3;btn1=16:9;",
+        scnfGetAspect() == 2 ? 1 : 0);
+    if (a >= 0)
+    {
+        scnfSetAspect(a == 1 ? 2 : 0);
+        scnfWrite();
+        scnfSetSystemOption();
+        wait_scnf();
+    }
+}
+
 run_pad_mode_menu(scroll_bar, focus, title)
 {
     new a = choose_list(scroll_bar, focus, title, "Pad Mode",
@@ -2575,10 +2618,6 @@ create_group_menu(group, parent, focus, &count)
         {
             SendMessage(menu, TAG("ERUP"), CONSOLE_DVD_PLAYER, 1, 0, 0);
         }
-    }
-    if (group == GROUP_SCREEN)
-    {
-        SendMessage(menu, TAG("ENBL"), SCREEN_SIZE, 2, 0, 0);
     }
     if (group == GROUP_LANGUAGE)
     {

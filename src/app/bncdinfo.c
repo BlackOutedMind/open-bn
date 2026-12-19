@@ -31,7 +31,7 @@
 #define CDINFO_CONF_FILE "/opt0/bn/sysconf/cddb"
 #define CDINFO_CACHE_DIR "/opt0/bn/cddb"
 #define CDINFO_DEFAULT_URL "http://gnudb.gnudb.org/~cddb/cddb.cgi"
-#define CDINFO_DEFAULT_MB_URL "http://musicbrainz.org/ws/2"
+#define CDINFO_DEFAULT_MB_URL "https://musicbrainz.org/ws/2"
 #define CDINFO_DEFAULT_HELLO "psbbn ps2 PSBBN-open-bn-MusicChannel 1.0"
 /* The client and version of the hello when the settings give only an email address. */
 #define CDINFO_CLIENT "PSBBN-open-bn-MusicChannel 1.0"
@@ -262,7 +262,8 @@ static void conn_close(int fd)
 
 /* GETs http[s]://host:port/path?query into reply (NUL-terminated body), through the proxy if there is one (the
    proxy speaks TLS to an https server); returns the body length, or -1. */
-static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
+static int http_get_once(int https, const char *host, int port, const char *path, const char *query, char *reply,
+    int max)
 {
 	int fd = http_request(https, host, port, path, query);
 	int len = 0;
@@ -283,10 +284,22 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	reply[len] = 0;
 
 	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
+		const char *server = strstr(reply, "\r\nServer:");
+		char line[80];
+
+		if (server != 0) {
+			snprintf(line, sizeof(line), "%s", server + 2);
+			line[strcspn(line, "\r\n")] = 0;
+		} else {
+			line[0] = 0;
+		}
 		reply[strcspn(reply, "\r\n")] = 0;
-		cdinfo_log("cdinfo: HTTP error from %s: %s", host, 0);
+		cdinfo_log("cdinfo: HTTP error from %s:", host, 0);
 		cdinfo_log("cdinfo: %s", reply, len);
-		return -1;
+		if (line[0] != 0)
+			cdinfo_log("cdinfo: %s", line, 0);
+		/* a 5xx through the proxy: the caller tries again without it */
+		return s_proxy[0] != 0 && reply[9] == '5' ? -2 : -1;
 	}
 	body = strstr(reply, "\r\n\r\n");
 	if (body == 0)
@@ -295,6 +308,20 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	len -= body - reply;
 	memmove(reply, body, len + 1);
 	return len;
+}
+
+/* http_get_once, and once more without the proxy when the proxy answers with a server error (bn speaks TLS 1.2
+   itself, so the proxy is not needed): from then on, until the settings are read again, without it. */
+static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
+{
+	int len = http_get_once(https, host, port, path, query, reply, max);
+
+	if (len == -2) {
+		cdinfo_log("cdinfo: the proxy %s failed, going direct", s_proxy, 0);
+		s_proxy[0] = 0;
+		len = http_get_once(https, host, port, path, query, reply, max);
+	}
+	return len < 0 ? -1 : len;
 }
 
 /* Connects to host:port, or to the proxy, and sends the GET of path?query (path alone when query is 0 or ""); returns

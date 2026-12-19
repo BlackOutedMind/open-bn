@@ -48,7 +48,7 @@ wherever it is, so a file with just your email address works:
 ```
 http://gnudb.gnudb.org/~cddb/cddb.cgi
 you@example.com
-http://musicbrainz.org/ws/2
+https://musicbrainz.org/ws/2
 proxy.example.lan:3128
 ```
 
@@ -64,7 +64,7 @@ proxy.example.lan:3128
 3. The MusicBrainz web service, or `0` to skip it. Default: above.
    MusicBrainz asks clients to identify themselves: with an email address here, `bn` also sends it in
    its User-Agent (`PSBBN-open-bn-MusicChannel/1.0 ( you@example.com )`).
-4. An HTTP proxy, `host:port`, or `0` / nothing for none. Not needed: `bn` fetches `https://` URLs
+4. An HTTP proxy, `host:port`, or `0` / nothing for none. When the proxy answers with a server error (5xx), `bn` tries again without it. Not needed: `bn` fetches `https://` URLs
    over TLS 1.2 itself. With a proxy, every request goes through it, `https://` ones with the whole URL
    (`GET https://musicbrainz.org:443/ws/2/... HTTP/1.0`), which Squid (the oldssl-proxy container,
    port 3128) fetches over TLS.

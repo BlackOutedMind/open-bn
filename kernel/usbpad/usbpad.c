@@ -43,6 +43,9 @@ static struct usb_device_id usbpad_ids[] = {
 	HID_IF(0x0f0d, 0x00ee), /* Hori PS4 Mini */
 	HID_IF(0x054c, 0x0ce6), /* DualSense */
 	HID_IF(0x054c, 0x0df2), /* DualSense Edge */
+	HID_IF(0x28de, 0x1302), /* Steam Controller (2026), cable */
+	HID_IF(0x28de, 0x1304), /* Steam Controller (2026) wireless receiver */
+	HID_IF(0x28de, 0x1305), /* Steam Controller (2026) wireless receiver */
 	{ }
 };
 

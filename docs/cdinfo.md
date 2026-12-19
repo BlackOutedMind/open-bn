@@ -85,3 +85,13 @@ connection, HTTP error, not in the database, query refused with the server's mes
 final state (`2` found, `-1` no audio disc, `-2` network, `-3` not found, `-4` turned off).
 Deleting `/opt0/bn/cddb/<disc id>` makes `bn` ask the server again. A server refusal is logged as
 `server refused the hello`.
+
+## Year and genre
+
+The music database (`/opt1/database/sqlite/music.db`, table `SCEI_Jukebox`, SQLite 2.1) has no year or genre
+column, and SQLite 2 cannot add one. The Info page of the music channel takes them from the names saved in
+`/opt0/bn/cddb/<disc id>` instead (`DYEAR=`, `DGENRE=`): for the CD in the drive, and for an album of the hard disk
+ripped from a CD, whose folder is named by the disc id (`/opt2/MusicCh/contents/<disc id>/<date>/`). The genre is
+the one of the release that most MusicBrainz users voted for; names saved from MusicBrainz before genres were asked
+for are looked up once more.
+

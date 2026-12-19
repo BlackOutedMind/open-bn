@@ -32,3 +32,6 @@ native cdinfoGet(field, index, value[], maxlength);
 native cdinfoSaveCover(const url[]);
 /* Copies into value, packed, the url of the cover.jpg of the folder of the album of url; returns its length, or -1. */
 native cdinfoAlbumCover(const url[], value[], maxlength);
+/* Copies into value, packed, the year (CDINFO_YEAR) or the genre (CDINFO_GENRE) of the album of the hard disk url,
+   from the names saved for the CD it was ripped from; returns its length, or -1. */
+native cdinfoAlbumValue(const url[], field, value[], maxlength);

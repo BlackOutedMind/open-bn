@@ -1107,6 +1107,39 @@ static int xml_text(char *p, char *end, const char *tag, char *dst, int max)
 /* Looks the disc up on the MusicBrainz web service base: by its disc ID, or by its TOC when MusicBrainz does not
    know the ID; takes the first release, and in it the medium with the disc (or with as many tracks). Writes the
    names as an xmcd entry into xmcd. */
+/* The genre of the release between rel and end that the most users voted for (the first of its genre-list, outside
+   its medium-list, whose recordings have genres of their own), its first letter in capitals, or "". */
+static void mb_genre(char *rel, char *end, char *genre, int max)
+{
+	char *media = xml_find(rel, end, "medium-list");
+	char *list = xml_find(rel, media != 0 ? media : end, "genre-list");
+	char *best = 0;
+	char *g;
+	int votes = -1;
+
+	genre[0] = 0;
+	if (list == 0 && media != 0)
+		list = xml_find(xml_close(media, end, "medium-list"), end, "genre-list");
+	if (list == 0)
+		return;
+	end = xml_close(list, end, "genre-list");
+	for (g = xml_find(list, end, "genre"); g != 0; g = xml_find(g + 1, end, "genre")) {
+		char *count = strstr(g, "count=\"");
+		char *gt = strchr(g, '>');
+		int n = count != 0 && gt != 0 && count < gt ? atoi(count + 7) : 0;
+
+		if (n > votes) {
+			votes = n;
+			best = g;
+		}
+	}
+	if (best == 0)
+		return;
+	xml_text(best, xml_close(best, end, "genre"), "name", genre, max);
+	if (genre[0] >= 'a' && genre[0] <= 'z')
+		genre[0] -= 'a' - 'A';
+}
+
 static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const char *base, char *xmcd, int xmax)
 {
 	char host[128];
@@ -1117,6 +1150,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	char artist[CDINFO_TEXT];
 	char album[CDINFO_TEXT];
 	char year[16];
+	char genre[64];
 	char title[CDINFO_TEXT];
 	char *end;
 	char *rel;
@@ -1148,7 +1182,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		snprintf(num, sizeof(num), "+%d", toc->lba[i] + 150);
 		strcat(query, num);
 	}
-	strcat(query, "&inc=artist-credits+recordings");
+	strcat(query, "&inc=artist-credits+recordings+genres");
 	len = http_get(https, host, port, path, query, reply, CDINFO_REPLY_MAX);
 	if (len < 0)
 		return CDINFO_ERR_NETWORK;
@@ -1184,6 +1218,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	xml_text(rel, rel_end, "date", year, 5);
 	if (album[0] == 0)
 		return CDINFO_ERR_NOTFOUND;
+	mb_genre(rel, rel_end, genre, sizeof(genre));
 
 	audio = 0;
 	for (i = 0; i < toc->count; i++)
@@ -1209,8 +1244,8 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		pick_end = pick != 0 ? xml_close(pick, rel_end, "medium") : 0;
 	}
 
-	len = snprintf(xmcd, xmax, "%s%s\nDTITLE=%s / %s\nDYEAR=%s\n", CDINFO_MBID_KEY, r->mbid,
-	    artist[0] ? artist : album, album, year);
+	len = snprintf(xmcd, xmax, "%s%s\nDTITLE=%s / %s\nDYEAR=%s\nDGENRE=%s\n", CDINFO_MBID_KEY, r->mbid,
+	    artist[0] ? artist : album, album, year, genre);
 	/* the tracks of the medium go to the audio tracks of the TOC, in order */
 	t = 0;
 	for (trk = pick ? xml_find(pick, pick_end, "track") : 0; trk != 0 && len < xmax - 1;
@@ -1247,7 +1282,7 @@ static void cache_add_mbid(const CdInfoToc *toc, CdInfoResult *r, char *reply, c
 	char *xmcd = (char *)malloc(CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024);
 
 	if (found != 0 && xmcd != 0) {
-		cdinfo_log("cdinfo: %s saved without a MusicBrainz release, looking it up", r->discid, 0);
+		cdinfo_log("cdinfo: %s saved without a MusicBrainz release or genre, looking it up", r->discid, 0);
 		memcpy(found, r, sizeof(CdInfoResult));
 		/* parse_xmcd cuts the text into lines, so it is saved first (a release found always has a title) */
 		if (mb_lookup(toc, found, reply, mburl, xmcd, CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024) == CDINFO_FOUND
@@ -1283,11 +1318,15 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 
 	read_conf(url, sizeof(url), hello, sizeof(hello), mburl, sizeof(mburl));
 	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0) {
+		/* names from MusicBrainz saved before genres were asked for have no DGENRE line */
+		int genre = strstr(reply, "\nDGENRE=") != 0;
+
 		read_mbid(reply, r->mbid, sizeof(r->mbid));
 		if (parse_xmcd(reply, r) == 0) {
 			/* names saved before covers existed, or found on gnudb, have no release: look the disc up on
 			   MusicBrainz once more for it, and keep the names saved when it is not found there */
-			if (r->mbid[0] == 0 && mburl[0] != '0' && !cover_cached(r->discid))
+			if (mburl[0] != '0'
+			    && ((r->mbid[0] == 0 && !cover_cached(r->discid)) || (r->mbid[0] != 0 && !genre)))
 				cache_add_mbid(&toc, r, reply, mburl);
 			r->cover = fetch_cover(r->discid, r->mbid);
 			return CDINFO_FOUND;
@@ -1472,6 +1511,45 @@ static int album_cover_path(const char *url, char *path, int max)
 		return -1;
 	snprintf(path, max, "%.*scover.jpg", (int)(slash - url + 1), url);
 	return 0;
+}
+
+/* Copies into value the year (CDINFO_YEAR) or the genre (CDINFO_GENRE) of the album of the hard disk url, from the
+   names saved for the CD it was ripped from: the folder of a ripped album is named by the disc id
+   (/opt2/MusicCh/contents/<disc id>/<date>/trackN.pcm). Returns its length, or -1 when there is none. */
+int bnCdInfoAlbumValue(const char *url, int field, char *value, int max)
+{
+	const char *p;
+	char discid[9];
+	char *text;
+	CdInfoResult *r;
+	int len = -1;
+
+	if (max <= 0 || (field != CDINFO_YEAR && field != CDINFO_GENRE))
+		return -1;
+	/* the first path element of 8 hex digits */
+	discid[0] = 0;
+	for (p = strchr(url, '/'); p != 0; p = strchr(p + 1, '/')) {
+		if (strspn(p + 1, "0123456789abcdef") == 8 && (p[9] == '/' || p[9] == 0)) {
+			memcpy(discid, p + 1, 8);
+			discid[8] = 0;
+			break;
+		}
+	}
+	if (discid[0] == 0)
+		return -1;
+	text = (char *)malloc(CDINFO_REPLY_MAX);
+	r = (CdInfoResult *)malloc(sizeof(CdInfoResult));
+	if (text != 0 && r != 0 && read_cache(discid, text, CDINFO_REPLY_MAX) > 0 && parse_xmcd(text, r) == 0) {
+		const char *v = field == CDINFO_YEAR ? r->year : r->genre;
+
+		if (v[0] != 0) {
+			snprintf(value, max, "%s", v);
+			len = strlen(value);
+		}
+	}
+	free(text);
+	free(r);
+	return len;
 }
 
 /* Copies into value the url of the cover.jpg of the folder of the album url, when there is one; returns its length,

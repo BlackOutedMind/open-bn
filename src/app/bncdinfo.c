@@ -23,21 +23,22 @@
 
 #include "lib/resuid.h"
 #include "bncdinfo.h"
+#include "http/brtls.h"
 
 /* Four optional lines: the URL of the CDDB server or "0" for none; the hello of the CDDB protocol ("user host client
    version", or only an email address); the URL of the MusicBrainz web service or "0" for none; "host:port" of an
-   HTTP proxy (which bn needs for an https URL) or "0" for none. */
+   HTTP proxy or "0" for none (bn speaks TLS 1.2 itself, src/http/brtls.c; with a proxy, https goes through it). */
 #define CDINFO_CONF_FILE "/opt0/bn/sysconf/cddb"
 #define CDINFO_CACHE_DIR "/opt0/bn/cddb"
 #define CDINFO_DEFAULT_URL "http://gnudb.gnudb.org/~cddb/cddb.cgi"
-#define CDINFO_DEFAULT_MB_URL "http://musicbrainz.org/ws/2"
+#define CDINFO_DEFAULT_MB_URL "https://musicbrainz.org/ws/2"
 #define CDINFO_DEFAULT_HELLO "psbbn ps2 PSBBN-open-bn-MusicChannel 1.0"
 /* The client and version of the hello when the settings give only an email address. */
 #define CDINFO_CLIENT "PSBBN-open-bn-MusicChannel 1.0"
 #define CDINFO_LOG "/tmp/cdinfo.log"
 /* The front cover of a release found on MusicBrainz, 250 pixels wide, from the Cover Art Archive (which redirects to
-   archive.org, over https: through the proxy of the settings). Saved as /opt0/bn/cddb/<disc id>.jpg. */
-#define CDINFO_COVER_URL "http://coverartarchive.org/release/%s/front-250"
+   archive.org), over https. Saved as /opt0/bn/cddb/<disc id>.jpg. */
+#define CDINFO_COVER_URL "https://coverartarchive.org/release/%s/front-250"
 #define CDINFO_COVER_MAX (2 * 1024 * 1024)
 /* In a cache entry, the line of the MusicBrainz release (a comment for the xmcd format). */
 #define CDINFO_MBID_KEY "# MBRELEASE="
@@ -191,9 +192,78 @@ static int wait_fd(int fd, int write, int sec)
 
 static int http_request(int https, const char *host, int port, const char *path, const char *query);
 
+/* open-bn: the TLS 1.2 connections (src/http/brtls.c) of the sockets http_request opened for an https URL
+   without a proxy; conn_read, conn_wait and conn_close go through them. */
+#define CONN_MAX 8
+static struct {
+	int fd;
+	struct brtls *tls;
+} s_conns[CONN_MAX];
+static pthread_mutex_t s_connLock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct brtls *conn_tls(int fd)
+{
+	struct brtls *t = 0;
+	int i;
+
+	pthread_mutex_lock(&s_connLock);
+	for (i = 0; i < CONN_MAX; i++)
+		if (s_conns[i].tls != 0 && s_conns[i].fd == fd)
+			t = s_conns[i].tls;
+	pthread_mutex_unlock(&s_connLock);
+	return t;
+}
+
+static int conn_add(int fd, struct brtls *t)
+{
+	int i;
+
+	pthread_mutex_lock(&s_connLock);
+	for (i = 0; i < CONN_MAX; i++)
+		if (s_conns[i].tls == 0) {
+			s_conns[i].fd = fd;
+			s_conns[i].tls = t;
+			break;
+		}
+	pthread_mutex_unlock(&s_connLock);
+	return i < CONN_MAX ? 0 : -1;
+}
+
+static int conn_read(int fd, void *buf, int len)
+{
+	struct brtls *t = conn_tls(fd);
+
+	return t != 0 ? brtls_fd_read(t, buf, len) : read(fd, buf, len);
+}
+
+/* As wait_fd for reading, but at once when TLS has data decrypted already. */
+static int conn_wait(int fd, int sec)
+{
+	struct brtls *t = conn_tls(fd);
+
+	if (t != 0 && brtls_fd_pending(t))
+		return 1;
+	return wait_fd(fd, 0, sec);
+}
+
+static void conn_close(int fd)
+{
+	int i;
+
+	pthread_mutex_lock(&s_connLock);
+	for (i = 0; i < CONN_MAX; i++)
+		if (s_conns[i].tls != 0 && s_conns[i].fd == fd) {
+			brtls_fd_close(s_conns[i].tls);
+			s_conns[i].tls = 0;
+		}
+	pthread_mutex_unlock(&s_connLock);
+	close(fd);
+}
+
 /* GETs http[s]://host:port/path?query into reply (NUL-terminated body), through the proxy if there is one (the
    proxy speaks TLS to an https server); returns the body length, or -1. */
-static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
+static int http_get_once(int https, const char *host, int port, const char *path, const char *query, char *reply,
+    int max)
 {
 	int fd = http_request(https, host, port, path, query);
 	int len = 0;
@@ -203,21 +273,33 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	if (fd < 0)
 		return -1;
 	while (len < max - 1) {
-		if (wait_fd(fd, 0, 15) <= 0)
+		if (conn_wait(fd, 15) <= 0)
 			break;
-		n = read(fd, reply + len, max - 1 - len);
+		n = conn_read(fd, reply + len, max - 1 - len);
 		if (n <= 0)
 			break;
 		len += n;
 	}
-	close(fd);
+	conn_close(fd);
 	reply[len] = 0;
 
 	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
+		const char *server = strstr(reply, "\r\nServer:");
+		char line[80];
+
+		if (server != 0) {
+			snprintf(line, sizeof(line), "%s", server + 2);
+			line[strcspn(line, "\r\n")] = 0;
+		} else {
+			line[0] = 0;
+		}
 		reply[strcspn(reply, "\r\n")] = 0;
-		cdinfo_log("cdinfo: HTTP error from %s: %s", host, 0);
+		cdinfo_log("cdinfo: HTTP error from %s:", host, 0);
 		cdinfo_log("cdinfo: %s", reply, len);
-		return -1;
+		if (line[0] != 0)
+			cdinfo_log("cdinfo: %s", line, 0);
+		/* a 5xx through the proxy: the caller tries again without it */
+		return s_proxy[0] != 0 && reply[9] == '5' ? -2 : -1;
 	}
 	body = strstr(reply, "\r\n\r\n");
 	if (body == 0)
@@ -226,6 +308,20 @@ static int http_get(int https, const char *host, int port, const char *path, con
 	len -= body - reply;
 	memmove(reply, body, len + 1);
 	return len;
+}
+
+/* http_get_once, and once more without the proxy when the proxy answers with a server error (bn speaks TLS 1.2
+   itself, so the proxy is not needed): from then on, until the settings are read again, without it. */
+static int http_get(int https, const char *host, int port, const char *path, const char *query, char *reply, int max)
+{
+	int len = http_get_once(https, host, port, path, query, reply, max);
+
+	if (len == -2) {
+		cdinfo_log("cdinfo: the proxy %s failed, going direct", s_proxy, 0);
+		s_proxy[0] = 0;
+		len = http_get_once(https, host, port, path, query, reply, max);
+	}
+	return len < 0 ? -1 : len;
 }
 
 /* Connects to host:port, or to the proxy, and sends the GET of path?query (path alone when query is 0 or ""); returns
@@ -258,9 +354,6 @@ static int http_request(int https, const char *host, int port, const char *path,
 		}
 		chost = proxy;
 		snprintf(target, sizeof(target), "%s://%s:%d%s", https ? "https" : "http", host, port, path);
-	} else if (https) {
-		cdinfo_log("cdinfo: %s needs https: set a proxy in the settings", host, 0);
-		return -1;
 	} else {
 		snprintf(target, sizeof(target), "%s", path);
 	}
@@ -291,6 +384,25 @@ static int http_request(int https, const char *host, int port, const char *path,
 		}
 	}
 	fcntl(fd, F_SETFL, flags);
+	if (https && s_proxy[0] == 0) {
+		/* open-bn: TLS 1.2 of bn's own (src/http/brtls.c); a stalled server cannot hold the
+		   lookup for ever */
+		struct timeval tv;
+		struct brtls *t;
+
+		tv.tv_sec = 15;
+		tv.tv_usec = 0;
+		setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		t = brtls_fd_open(fd, host);
+		if (t == 0 || conn_add(fd, t) != 0) {
+			cdinfo_log("cdinfo: TLS with %s failed (/tmp/https.log)", host, 0);
+			if (t != 0)
+				brtls_fd_close(t);
+			close(fd);
+			return -1;
+		}
+	}
 
 	snprintf(req, sizeof(req),
 	    "GET %s%s%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\nAccept: */*\r\n"
@@ -298,9 +410,13 @@ static int http_request(int https, const char *host, int port, const char *path,
 	    target, query && query[0] ? "?" : "", query ? query : "", host,
 	    s_contact[0] ? s_contact : "PS2 music channel");
 	n = strlen(req);
-	if (write(fd, req, n) != n) {
-		close(fd);
-		return -1;
+	{
+		struct brtls *t = conn_tls(fd);
+
+		if ((t != 0 ? brtls_fd_write(t, req, n) : write(fd, req, n)) != n) {
+			conn_close(fd);
+			return -1;
+		}
 	}
 	return fd;
 }
@@ -372,7 +488,7 @@ static int http_fetch_file(const char *url, const char *dst)
 		/* the status line and the headers */
 		end = 0;
 		while (end == 0 && len < (int)sizeof(head) - 1) {
-			if (wait_fd(fd, 0, 15) <= 0 || (n = read(fd, head + len, sizeof(head) - 1 - len)) <= 0)
+			if (conn_wait(fd, 15) <= 0 || (n = conn_read(fd, head + len, sizeof(head) - 1 - len)) <= 0)
 				break;
 			len += n;
 			head[len] = 0;
@@ -380,7 +496,7 @@ static int http_fetch_file(const char *url, const char *dst)
 		}
 		if (end == 0 || strncmp(head, "HTTP/1.", 7) != 0) {
 			cdinfo_log("cdinfo: no HTTP answer from %s", host, 0);
-			close(fd);
+			conn_close(fd);
 			return -1;
 		}
 		status = atoi(head + 9);
@@ -389,7 +505,7 @@ static int http_fetch_file(const char *url, const char *dst)
 
 			if (loc == 0)
 				loc = strstr(head, "\nlocation: ");
-			close(fd);
+			conn_close(fd);
 			if (loc == 0 || loc > end)
 				return -1;
 			loc += 11;
@@ -406,7 +522,7 @@ static int http_fetch_file(const char *url, const char *dst)
 		if (status != 200) {
 			head[strcspn(head, "\r\n")] = 0;
 			cdinfo_log("cdinfo: cover: %s", head, status);
-			close(fd);
+			conn_close(fd);
 			return -1;
 		}
 		{
@@ -416,20 +532,20 @@ static int http_fetch_file(const char *url, const char *dst)
 			char *body = end + 4;
 
 			if (out < 0) {
-				close(fd);
+				conn_close(fd);
 				return -1;
 			}
 			n = len - (body - head);
 			if (n > 0 && write(out, body, n) == n)
 				size = n;
-			while (
-			    size < CDINFO_COVER_MAX && wait_fd(fd, 0, 15) > 0 && (n = read(fd, buf, sizeof(buf))) > 0) {
+			while (size < CDINFO_COVER_MAX && conn_wait(fd, 15) > 0
+			    && (n = conn_read(fd, buf, sizeof(buf))) > 0) {
 				if (write(out, buf, n) != n)
 					break;
 				size += n;
 			}
 			close(out);
-			close(fd);
+			conn_close(fd);
 			if (size <= 0 || size >= CDINFO_COVER_MAX || rename(tmp, dst) != 0) {
 				unlink(tmp);
 				return -1;
@@ -490,6 +606,7 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 {
 	FILE *f = fopen(CDINFO_CONF_FILE, "r");
 	char line[512];
+	int i;
 	int n;
 
 	snprintf(url, umax, "%s", CDINFO_DEFAULT_URL);
@@ -499,35 +616,25 @@ static void read_conf(char *url, int umax, char *hello, int hmax, char *mburl, i
 	s_contact[0] = 0;
 	if (f == 0)
 		return;
-	if (fgets(line, sizeof(line), f) != 0) {
+	for (i = 0; i < 4 && fgets(line, sizeof(line), f) != 0; i++) {
 		n = strcspn(line, "\r\n");
 		line[n] = 0;
-		if (n > 0)
-			snprintf(url, umax, "%s", line);
-	}
-	if (fgets(line, sizeof(line), f) != 0) {
-		n = strcspn(line, "\r\n");
-		line[n] = 0;
-		if (n > 0 && strchr(line, ' ') == 0 && strchr(line, '@') != 0) {
+		if (n == 0)
+			continue;
+		if (strchr(line, ' ') == 0 && strchr(line, '@') != 0 && strstr(line, "://") == 0) {
+			/* an email address, on any line: user@host becomes "user host <client> <version>" */
 			snprintf(s_contact, sizeof(s_contact), "%s", line);
-			/* an email address: user@host becomes "user host <client> <version>" */
 			*strchr(line, '@') = ' ';
 			snprintf(hello, hmax, "%s %s", line, CDINFO_CLIENT);
-		} else if (n > 0) {
+		} else if (i == 0) {
+			snprintf(url, umax, "%s", line);
+		} else if (i == 1) {
 			snprintf(hello, hmax, "%s", line);
-		}
-	}
-	if (fgets(line, sizeof(line), f) != 0) {
-		n = strcspn(line, "\r\n");
-		line[n] = 0;
-		if (n > 0)
+		} else if (i == 2) {
 			snprintf(mburl, mmax, "%s", line);
-	}
-	if (fgets(line, sizeof(line), f) != 0) {
-		n = strcspn(line, "\r\n");
-		line[n] = 0;
-		if (line[0] != '0')
+		} else if (line[0] != '0') {
 			snprintf(s_proxy, sizeof(s_proxy), "%s", line);
+		}
 	}
 	fclose(f);
 }
@@ -1000,6 +1107,39 @@ static int xml_text(char *p, char *end, const char *tag, char *dst, int max)
 /* Looks the disc up on the MusicBrainz web service base: by its disc ID, or by its TOC when MusicBrainz does not
    know the ID; takes the first release, and in it the medium with the disc (or with as many tracks). Writes the
    names as an xmcd entry into xmcd. */
+/* The genre of the release between rel and end that the most users voted for (the first of its genre-list, outside
+   its medium-list, whose recordings have genres of their own), its first letter in capitals, or "". */
+static void mb_genre(char *rel, char *end, char *genre, int max)
+{
+	char *media = xml_find(rel, end, "medium-list");
+	char *list = xml_find(rel, media != 0 ? media : end, "genre-list");
+	char *best = 0;
+	char *g;
+	int votes = -1;
+
+	genre[0] = 0;
+	if (list == 0 && media != 0)
+		list = xml_find(xml_close(media, end, "medium-list"), end, "genre-list");
+	if (list == 0)
+		return;
+	end = xml_close(list, end, "genre-list");
+	for (g = xml_find(list, end, "genre"); g != 0; g = xml_find(g + 1, end, "genre")) {
+		char *count = strstr(g, "count=\"");
+		char *gt = strchr(g, '>');
+		int n = count != 0 && gt != 0 && count < gt ? atoi(count + 7) : 0;
+
+		if (n > votes) {
+			votes = n;
+			best = g;
+		}
+	}
+	if (best == 0)
+		return;
+	xml_text(best, xml_close(best, end, "genre"), "name", genre, max);
+	if (genre[0] >= 'a' && genre[0] <= 'z')
+		genre[0] -= 'a' - 'A';
+}
+
 static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const char *base, char *xmcd, int xmax)
 {
 	char host[128];
@@ -1010,6 +1150,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	char artist[CDINFO_TEXT];
 	char album[CDINFO_TEXT];
 	char year[16];
+	char genre[64];
 	char title[CDINFO_TEXT];
 	char *end;
 	char *rel;
@@ -1041,7 +1182,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		snprintf(num, sizeof(num), "+%d", toc->lba[i] + 150);
 		strcat(query, num);
 	}
-	strcat(query, "&inc=artist-credits+recordings");
+	strcat(query, "&inc=artist-credits+recordings+genres");
 	len = http_get(https, host, port, path, query, reply, CDINFO_REPLY_MAX);
 	if (len < 0)
 		return CDINFO_ERR_NETWORK;
@@ -1077,6 +1218,7 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 	xml_text(rel, rel_end, "date", year, 5);
 	if (album[0] == 0)
 		return CDINFO_ERR_NOTFOUND;
+	mb_genre(rel, rel_end, genre, sizeof(genre));
 
 	audio = 0;
 	for (i = 0; i < toc->count; i++)
@@ -1102,8 +1244,8 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		pick_end = pick != 0 ? xml_close(pick, rel_end, "medium") : 0;
 	}
 
-	len = snprintf(xmcd, xmax, "%s%s\nDTITLE=%s / %s\nDYEAR=%s\n", CDINFO_MBID_KEY, r->mbid,
-	    artist[0] ? artist : album, album, year);
+	len = snprintf(xmcd, xmax, "%s%s\nDTITLE=%s / %s\nDYEAR=%s\nDGENRE=%s\n", CDINFO_MBID_KEY, r->mbid,
+	    artist[0] ? artist : album, album, year, genre);
 	/* the tracks of the medium go to the audio tracks of the TOC, in order */
 	t = 0;
 	for (trk = pick ? xml_find(pick, pick_end, "track") : 0; trk != 0 && len < xmax - 1;
@@ -1120,6 +1262,38 @@ static int mb_lookup(const CdInfoToc *toc, CdInfoResult *r, char *reply, const c
 		t++;
 	}
 	return CDINFO_FOUND;
+}
+
+/* 1 when the cover of disc discid is saved. */
+static int cover_cached(const char *discid)
+{
+	char path[64];
+	struct stat st;
+
+	cover_path(discid, path, sizeof(path));
+	return stat(path, &st) == 0 && st.st_size > 0;
+}
+
+/* Finds the MusicBrainz release of a disc whose saved names have none, and saves the names found there in their
+   place (r keeps the names it has when the disc is not found). */
+static void cache_add_mbid(const CdInfoToc *toc, CdInfoResult *r, char *reply, const char *mburl)
+{
+	CdInfoResult *found = (CdInfoResult *)malloc(sizeof(CdInfoResult));
+	char *xmcd = (char *)malloc(CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024);
+
+	if (found != 0 && xmcd != 0) {
+		cdinfo_log("cdinfo: %s saved without a MusicBrainz release or genre, looking it up", r->discid, 0);
+		memcpy(found, r, sizeof(CdInfoResult));
+		/* parse_xmcd cuts the text into lines, so it is saved first (a release found always has a title) */
+		if (mb_lookup(toc, found, reply, mburl, xmcd, CDINFO_MAX_TRACKS * CDINFO_TEXT + 1024) == CDINFO_FOUND
+		    && found->mbid[0] != 0) {
+			write_cache(r->discid, xmcd, strlen(xmcd));
+			if (parse_xmcd(xmcd, found) == 0)
+				memcpy(r, found, sizeof(CdInfoResult));
+		}
+	}
+	free(found);
+	free(xmcd);
 }
 
 /* Looks the disc up: cache first, then MusicBrainz, then the CDDB server. */
@@ -1144,8 +1318,16 @@ static int cdinfo_lookup(CdInfoResult *r, char *reply)
 
 	read_conf(url, sizeof(url), hello, sizeof(hello), mburl, sizeof(mburl));
 	if (read_cache(r->discid, reply, CDINFO_REPLY_MAX) > 0) {
+		/* names from MusicBrainz saved before genres were asked for have no DGENRE line */
+		int genre = strstr(reply, "\nDGENRE=") != 0;
+
 		read_mbid(reply, r->mbid, sizeof(r->mbid));
 		if (parse_xmcd(reply, r) == 0) {
+			/* names saved before covers existed, or found on gnudb, have no release: look the disc up on
+			   MusicBrainz once more for it, and keep the names saved when it is not found there */
+			if (mburl[0] != '0'
+			    && ((r->mbid[0] == 0 && !cover_cached(r->discid)) || (r->mbid[0] != 0 && !genre)))
+				cache_add_mbid(&toc, r, reply, mburl);
 			r->cover = fetch_cover(r->discid, r->mbid);
 			return CDINFO_FOUND;
 		}
@@ -1329,6 +1511,45 @@ static int album_cover_path(const char *url, char *path, int max)
 		return -1;
 	snprintf(path, max, "%.*scover.jpg", (int)(slash - url + 1), url);
 	return 0;
+}
+
+/* Copies into value the year (CDINFO_YEAR) or the genre (CDINFO_GENRE) of the album of the hard disk url, from the
+   names saved for the CD it was ripped from: the folder of a ripped album is named by the disc id
+   (/opt2/MusicCh/contents/<disc id>/<date>/trackN.pcm). Returns its length, or -1 when there is none. */
+int bnCdInfoAlbumValue(const char *url, int field, char *value, int max)
+{
+	const char *p;
+	char discid[9];
+	char *text;
+	CdInfoResult *r;
+	int len = -1;
+
+	if (max <= 0 || (field != CDINFO_YEAR && field != CDINFO_GENRE))
+		return -1;
+	/* the first path element of 8 hex digits */
+	discid[0] = 0;
+	for (p = strchr(url, '/'); p != 0; p = strchr(p + 1, '/')) {
+		if (strspn(p + 1, "0123456789abcdef") == 8 && (p[9] == '/' || p[9] == 0)) {
+			memcpy(discid, p + 1, 8);
+			discid[8] = 0;
+			break;
+		}
+	}
+	if (discid[0] == 0)
+		return -1;
+	text = (char *)malloc(CDINFO_REPLY_MAX);
+	r = (CdInfoResult *)malloc(sizeof(CdInfoResult));
+	if (text != 0 && r != 0 && read_cache(discid, text, CDINFO_REPLY_MAX) > 0 && parse_xmcd(text, r) == 0) {
+		const char *v = field == CDINFO_YEAR ? r->year : r->genre;
+
+		if (v[0] != 0) {
+			snprintf(value, max, "%s", v);
+			len = strlen(value);
+		}
+	}
+	free(text);
+	free(r);
+	return len;
 }
 
 /* Copies into value the url of the cover.jpg of the folder of the album url, when there is one; returns its length,

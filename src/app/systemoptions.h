@@ -50,6 +50,8 @@ public:
 	int getSoftkbQwerty() { return m_softkbQwerty; }
 	int getTimeZone() { return m_timeZone; }
 	int getSummerTime() { return m_summerTime; }
+	/* the TV of the console settings: 0 = 4:3, 1 = full screen, 2 = 16:9 */
+	int getAspect() { return m_aspect; }
 
 	/* the console settings, copied from /dev/ps2sysconf by syscnf.cpp */
 	void setSpdif(int v) { m_spdif = v; }

@@ -9,6 +9,7 @@
 #include "gfx/gm_graph.h"
 #include "scene.h"
 #include "scene/optid.h"
+#include "app/systemoptions.h"
 
 static mat4 s_unitMatrix(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
     1.0f);
@@ -208,7 +209,15 @@ void Camera::ViewSetup(gm_graph &g)
 	g.MatrixMode(GM_MATRIX_PROJECTION);
 	g.LoadIdentity();
 	tan_half_fov_y = vscreen_h * 0.5f / vscreen_z;
-	g.LoadMatrix(cam_perspective_tan(tan_half_fov_y, vscreen_w / vscreen_h, clip_near, clip_far));
+	{
+		mat4 proj = cam_perspective_tan(tan_half_fov_y, vscreen_w / vscreen_h, clip_near, clip_far);
+
+		/* open-bn: with a 16:9 TV (System Settings > Screen) the scene is drawn 3/4 as wide, so the TV, which
+		   stretches the picture to 16:9, shows it in its shape, and the sides show more of the scene */
+		if (SysOption.getAspect() == 2)
+			proj.m0.x *= 0.75f;
+		g.LoadMatrix(proj);
+	}
 	g.SetEnableBits(g.fFlagsE | 0x10);
 
 	tex_lod_offset = (int)(-logf(vscreen_w * 128.0f / (tan_half_fov_y * 128.0f * 2.0f)) / logf(2.0f) * 16.0f);

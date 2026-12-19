@@ -89,11 +89,42 @@ static cell AMX_NATIVE_CALL n_cdinfoAlbumCover(AMX *amx, cell *params)
 	return len;
 }
 
+/* cdinfoAlbumValue(url, field, value[], maxlength): the year or the genre of the album of the hard disk url, from the
+   names saved for its CD, packed; returns its length, or -1. */
+static cell AMX_NATIVE_CALL n_cdinfoAlbumValue(AMX *amx, cell *params)
+{
+	char url[256];
+	char value[256];
+	cell *cptr;
+	int max = params[4] * 4;
+	int len;
+
+	if (amx_GetAddr(amx, params[1], &cptr) != AMX_ERR_NONE)
+		return -1;
+	amx_StrLen(cptr, &len);
+	if (len >= (int)sizeof(url))
+		return -1;
+	amx_GetString(url, cptr);
+	if (max > (int)sizeof(value))
+		max = sizeof(value);
+	len = bnCdInfoAlbumValue(url, params[2], value, max);
+	if (len < 0)
+		return -1;
+	if (!amx_addr_ok(amx, params[3], params[3] + len)) {
+		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
+		return 0;
+	}
+	amx_GetAddr(amx, params[3], &cptr);
+	amx_SetString(cptr, value, 1);
+	return len;
+}
+
 AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "cdinfoLookup", n_cdinfoLookup },
 	{ "cdinfoState", n_cdinfoState },
 	{ "cdinfoGet", n_cdinfoGet },
 	{ "cdinfoSaveCover", n_cdinfoSaveCover },
 	{ "cdinfoAlbumCover", n_cdinfoAlbumCover },
+	{ "cdinfoAlbumValue", n_cdinfoAlbumValue },
 	{ 0, 0 },
 };

@@ -27,4 +27,18 @@ int brtls_recv(struct sceHTTPClient *c, void *buf, unsigned int len);
 /* Frees the connection; c->ssl and c->ssl_ctx become 0. */
 void brtls_close(struct sceHTTPClient *c);
 
+/* The same on a plain connected socket, for code outside the HTTP library
+   (the CD lookup, bncdinfo.c). */
+struct brtls;
+/* Handshake with host on fd; the connection, or 0 (logged to /tmp/https.log). */
+struct brtls *brtls_fd_open(int fd, const char *host);
+/* As recv: 1 to len bytes, 0 at the end, -1 on error. */
+int brtls_fd_read(struct brtls *t, void *buf, int len);
+/* Writes all of buf; len or -1. */
+int brtls_fd_write(struct brtls *t, const void *buf, int len);
+/* 1 when decrypted data is waiting (a read will not block on the socket). */
+int brtls_fd_pending(struct brtls *t);
+/* Frees the connection (the socket stays open). */
+void brtls_fd_close(struct brtls *t);
+
 #endif

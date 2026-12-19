@@ -132,10 +132,9 @@ int brtls_wanted(void)
 	return stat(BRTLS_OFF_FILE, &st) != 0;
 }
 
-int brtls_open(struct sceHTTPClient *c)
+struct brtls *brtls_fd_open(int fd, const char *host)
 {
 	struct brtls *t;
-	const char *host = c->uri != 0 && c->uri->host != 0 ? c->uri->host : "";
 	time_t now;
 	int err;
 
@@ -143,11 +142,10 @@ int brtls_open(struct sceHTTPClient *c)
 	t = (struct brtls *)malloc(sizeof(*t));
 	if (t == 0) {
 		brtls_log(host, "out of memory", 0);
-		c->ssl_errnum = -2003;
-		return -1;
+		return 0;
 	}
 	memset(t, 0, sizeof(*t));
-	t->fd = c->sock;
+	t->fd = fd;
 	br_ssl_client_init_full(&t->sc, &t->xc, g_tas, BRTLS_NROOTS);
 	br_ssl_engine_set_buffer(&t->sc.eng, t->iobuf, sizeof(t->iobuf), 1);
 	now = time(0);
@@ -156,16 +154,11 @@ int brtls_open(struct sceHTTPClient *c)
 	/* days since January 1st, 0 AD (719528 at 1970-01-01) */
 	br_x509_minimal_set_time(&t->xc, (uint32_t)(719528 + now / 86400), (uint32_t)(now % 86400));
 	if (!br_ssl_client_reset(&t->sc, host, 0)) {
-		err = br_ssl_engine_last_error(&t->sc.eng);
-		brtls_log(host, "setup failed", err);
+		brtls_log(host, "setup failed", br_ssl_engine_last_error(&t->sc.eng));
 		free(t);
-		c->ssl_errnum = -2003;
-		return -1;
+		return 0;
 	}
 	br_sslio_init(&t->io, &t->sc.eng, brtls_sock_read, t, brtls_sock_write, t);
-	c->ssl_ctx = &brtls_mark;
-	c->ssl = t;
-	c->ssl_errnum = -2001;
 
 	/* the handshake runs until the engine can take application data */
 	br_sslio_flush(&t->io);
@@ -174,20 +167,64 @@ int brtls_open(struct sceHTTPClient *c)
 		/* BearSSL's error codes: 32..63 X.509 (62 = BR_ERR_X509_NOT_TRUSTED,
 		   54 = expired, 56 = bad server name), 31 = I/O */
 		brtls_log(host, "handshake failed", err);
-		brtls_close(c);
+		free(t);
+		return 0;
+	}
+	brtls_log(host, "TLS 1.2 ok", br_ssl_engine_get_version(&t->sc.eng));
+	return t;
+}
+
+int brtls_fd_read(struct brtls *t, void *buf, int len)
+{
+	int n;
+
+	if (len <= 0)
+		return 0;
+	n = br_sslio_read(&t->io, buf, len);
+	if (n < 0) {
+		/* a close_notify, or the server closing the socket without
+		   one (common after Connection: close): the end of the stream */
+		if (br_ssl_engine_last_error(&t->sc.eng) == BR_ERR_OK || t->eof)
+			return 0;
+		return -1;
+	}
+	return n;
+}
+
+int brtls_fd_write(struct brtls *t, const void *buf, int len)
+{
+	if (br_sslio_write_all(&t->io, buf, len) < 0 || br_sslio_flush(&t->io) < 0)
+		return -1;
+	return len;
+}
+
+int brtls_fd_pending(struct brtls *t)
+{
+	return (br_ssl_engine_current_state(&t->sc.eng) & BR_SSL_RECVAPP) != 0;
+}
+
+void brtls_fd_close(struct brtls *t)
+{
+	free(t);
+}
+
+int brtls_open(struct sceHTTPClient *c)
+{
+	struct brtls *t = brtls_fd_open(c->sock, c->uri != 0 && c->uri->host != 0 ? c->uri->host : "");
+
+	if (t == 0) {
 		c->ssl_errnum = -2001;
 		return -1;
 	}
-	brtls_log(host, "TLS 1.2 ok", br_ssl_engine_get_version(&t->sc.eng));
+	c->ssl_ctx = &brtls_mark;
+	c->ssl = t;
 	c->ssl_errnum = 0;
 	return 0;
 }
 
 int brtls_send(struct sceHTTPClient *c, const void *buf, int len)
 {
-	struct brtls *t = (struct brtls *)c->ssl;
-
-	if (br_sslio_write_all(&t->io, buf, len) < 0 || br_sslio_flush(&t->io) < 0) {
+	if (brtls_fd_write((struct brtls *)c->ssl, buf, len) < 0) {
 		c->ssl_errnum = -2002;
 		return -1;
 	}
@@ -196,27 +233,17 @@ int brtls_send(struct sceHTTPClient *c, const void *buf, int len)
 
 int brtls_recv(struct sceHTTPClient *c, void *buf, unsigned int len)
 {
-	struct brtls *t = (struct brtls *)c->ssl;
-	int n;
+	int n = brtls_fd_read((struct brtls *)c->ssl, buf, len);
 
-	if (len == 0)
-		return 0;
-	n = br_sslio_read(&t->io, buf, len);
-	if (n < 0) {
-		/* a close_notify, or the server closing the socket without
-		   one (common after Connection: close): the end of the stream */
-		if (br_ssl_engine_last_error(&t->sc.eng) == BR_ERR_OK || t->eof)
-			return 0;
+	if (n < 0)
 		c->ssl_errnum = -2002;
-		return -1;
-	}
 	return n;
 }
 
 void brtls_close(struct sceHTTPClient *c)
 {
 	if (c->ssl != 0)
-		free(c->ssl);
+		brtls_fd_close((struct brtls *)c->ssl);
 	c->ssl = 0;
 	c->ssl_ctx = 0;
 }

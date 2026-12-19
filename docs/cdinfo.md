@@ -28,10 +28,12 @@ A disc the server does not know keeps the default names, as before.
 ## Album covers
 
 When MusicBrainz names the disc, `bn` also fetches the front cover of that release (250 pixels) from the
-Cover Art Archive: `http://coverartarchive.org/release/<release id>/front-250`. That answer is a redirect to
-archive.org over `https`, so this needs the proxy of line 4 below. The cover is saved as
+Cover Art Archive: `https://coverartarchive.org/release/<release id>/front-250`, which redirects to
+archive.org. `bn` fetches both over TLS 1.2 itself (`src/http/brtls.c`, the TLS of System Update; each
+handshake is a line of `/tmp/https.log`), or through the proxy of line 4 below when one is set. The cover is saved as
 `/opt0/bn/cddb/<disc id>.jpg`, next to the names, and the release id as a `# MBRELEASE=` line of the names, so
-a disc seen before gets its cover later without a new lookup. The music page of the CD shows it in the jacket
+a disc seen before gets its cover later without a new lookup. Names saved without a release id (saved before
+covers existed, or found on gnudb) are looked up on MusicBrainz once more to get one. The music page of the CD shows it in the jacket
 panel (the 256 pixel image on the left) in place of the default icon.
 
 When the CD is ripped, the cover is copied into the folder of the new album as `cover.jpg`, and the page of
@@ -40,12 +42,13 @@ default icon (`/tmp/cdinfo.log` says `no cover`).
 
 ## Settings
 
-`/opt0/bn/sysconf/cddb`, optional, four lines:
+`/opt0/bn/sysconf/cddb`, optional, four lines. A line that is only an email address counts as line 2
+wherever it is, so a file with just your email address works:
 
 ```
 http://gnudb.gnudb.org/~cddb/cddb.cgi
 you@example.com
-http://musicbrainz.org/ws/2
+https://musicbrainz.org/ws/2
 proxy.example.lan:3128
 ```
 
@@ -61,11 +64,10 @@ proxy.example.lan:3128
 3. The MusicBrainz web service, or `0` to skip it. Default: above.
    MusicBrainz asks clients to identify themselves: with an email address here, `bn` also sends it in
    its User-Agent (`PSBBN-open-bn-MusicChannel/1.0 ( you@example.com )`).
-4. An HTTP proxy, `host:port`, or `0` / nothing for none. `bn` has no TLS of its own, so an `https://`
-   URL on lines 1 or 3 works only through a proxy that fetches it over TLS: `bn` sends it the request
-   with the whole URL (`GET https://musicbrainz.org:443/ws/2/... HTTP/1.0`), as to any HTTP proxy.
-   Squid does this, for example the oldssl-proxy container (port 3128). With a proxy, plain `http://`
-   URLs go through it too.
+4. An HTTP proxy, `host:port`, or `0` / nothing for none. When the proxy answers with a server error (5xx), `bn` tries again without it. Not needed: `bn` fetches `https://` URLs
+   over TLS 1.2 itself. With a proxy, every request goes through it, `https://` ones with the whole URL
+   (`GET https://musicbrainz.org:443/ws/2/... HTTP/1.0`), which Squid (the oldssl-proxy container,
+   port 3128) fetches over TLS.
 
 To set it from a shell on the console (`make ssh`, or telnet):
 
@@ -83,3 +85,13 @@ connection, HTTP error, not in the database, query refused with the server's mes
 final state (`2` found, `-1` no audio disc, `-2` network, `-3` not found, `-4` turned off).
 Deleting `/opt0/bn/cddb/<disc id>` makes `bn` ask the server again. A server refusal is logged as
 `server refused the hello`.
+
+## Year and genre
+
+The music database (`/opt1/database/sqlite/music.db`, table `SCEI_Jukebox`, SQLite 2.1) has no year or genre
+column, and SQLite 2 cannot add one. The Info page of the music channel takes them from the names saved in
+`/opt0/bn/cddb/<disc id>` instead (`DYEAR=`, `DGENRE=`): for the CD in the drive, and for an album of the hard disk
+ripped from a CD, whose folder is named by the disc id (`/opt2/MusicCh/contents/<disc id>/<date>/`). The genre is
+the one of the release that most MusicBrainz users voted for; names saved from MusicBrainz before genres were asked
+for are looked up once more.
+

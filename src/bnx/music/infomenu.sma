@@ -19,6 +19,7 @@
 #include "player.inc"
 
 #include "wait.inc"
+#include "cdinfo.inc"
 
 #include "tag.inc"
 
@@ -860,6 +861,31 @@ new g_quality_names[3][] = {
 new g_bitrate_names[3][5] = {"msgmusic_tinfo_132k", "msgmusic_tinfo_105k", "msgmusic_tinfo_66k"};
 
 /*
+ * open-bn: copies into g_text the year or the genre (field, CDINFO_YEAR or CDINFO_GENRE) found by the CD lookup: of the
+ * CD in the drive, or of the album of the hard disk ripped from a CD; "-" without one.
+ */
+cd_info_text(album_mode, field)
+{
+    new value[64];
+    new path[256];
+    if (album_mode == MUSIC_ALBUM_CD)
+    {
+        if (cdinfoState() == CDINFO_FOUND && cdinfoGet(field, 0, value, 64) > 0)
+        {
+            copy_string(g_text, value, 256);
+        }
+    }
+    else if (album_mode == MUSIC_ALBUM_COLLECTION)
+    {
+        avalGetValue("ContentPath", 0, path, 256);
+        if (cdinfoAlbumValue(path, field, value, 64) > 0)
+        {
+            copy_string(g_text, value, 256);
+        }
+    }
+}
+
+/*
  * Sends "INFO" to item with the value its id names, from the aval file: the names, the length (without the hours
  * when they are 00), the size (also of the compressed copy of a track), the format, the quality and the number of
  * check-outs; "-" for what the album does not have.
@@ -902,11 +928,11 @@ fill_info_item(manager, item, side, mode, index, group[], text[])
     }
     else if (!strcmp("info_year", item_id))
     {
-        sprintf(g_text, "-");
+        cd_info_text(album_mode, CDINFO_YEAR);
     }
     else if (!strcmp("info_genre", item_id))
     {
-        sprintf(g_text, "-");
+        cd_info_text(album_mode, CDINFO_GENRE);
     }
     else if (!strcmp("info_checkout", item_id))
     {

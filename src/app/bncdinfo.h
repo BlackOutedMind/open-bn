@@ -32,6 +32,7 @@ int bnCdInfoState(void);
 int bnCdInfoGet(int field, int index, char *value, int max);
 int bnCdInfoSaveCover(const char *dir);
 int bnCdInfoAlbumCover(const char *url, char *value, int max);
+int bnCdInfoAlbumValue(const char *url, int field, char *value, int max);
 
 #ifdef __cplusplus
 }

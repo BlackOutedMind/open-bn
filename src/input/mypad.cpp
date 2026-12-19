@@ -42,12 +42,12 @@ static int open_as_root(const char *path, int flags)
    change it, and it stays circle. This file overrides the setting for the
    pads (not the remote, nor the button names on the screen, which such a
    language pack already draws for cross) by its first character: '0' circle
-   confirms; '1' cross confirms; '2' cross confirms,
-   except for a pad that claims a pressure mode but refuses it: the 8BitDo
-   Retro Receiver for PS in its default, white LED mode, which already sends
-   cross and circle swapped. Without the file the setting decides, with that
-   same 8BitDo exception for cross. A DualShock 1 (no pressure mode at all)
-   is still swapped. */
+   confirms; '1' cross confirms (every pad swapped); '2' cross confirms.
+   A pad that claims a pressure mode but refuses it (the 8BitDo Retro Receiver
+   for PS in its default, white LED mode) already sends cross and circle
+   swapped, so it follows '0' and '2' the other way round: swapped back for
+   circle, left as it is for cross. Without the file the setting decides, as
+   '2' or '0'. A DualShock 1 (no pressure mode at all) is swapped as usual. */
 #define PAD_SWAP_FILE "/opt0/bn/sysconf/padswap"
 
 /* The first character of PAD_SWAP_FILE (0 without one), read once. */
@@ -627,6 +627,7 @@ void myPad::pad_button_read(unsigned short force)
 	short dx, dy;
 	unsigned char c;
 	int sw;
+	int preswapped;
 
 	if (m_readMode == 1) {
 		int n = read(m_fd, &m_bufStat, 32);
@@ -637,11 +638,13 @@ void myPad::pad_button_read(unsigned short force)
 			return;
 		/* Only a packet just read: after a failed read (-1) the buffer holds the
 		   last one, already swapped. Its pressures (m_neutral starts at +4) only
-		   when the packet has them. Cross confirms as swap_cross_circle says,
-		   but a pad that already sends them swapped (the 8BitDo receiver in
-		   white mode) is left as it is. */
+		   when the packet has them. Cross confirms as swap_cross_circle says;
+		   a pad that already sends them swapped (the 8BitDo receiver in white
+		   mode) follows the setting the other way round: left as it is for
+		   cross, swapped back for circle. */
 		sw = swap_cross_circle();
-		if (n > 0 && (sw == 1 || (sw == 2 && s_pressFails[m_port][m_slot] < PAD_PRESS_TRIES))) {
+		preswapped = s_pressFails[m_port][m_slot] >= PAD_PRESS_TRIES;
+		if (n > 0 && (sw == 1 || (sw == 2 && !preswapped) || (sw == 0 && preswapped))) {
 			m_bufBtn = padSwapEnter(m_bufBtn);
 			if (n > 4 + PRESS_CROSS) {
 				c = m_neutral[PRESS_CIRCLE];

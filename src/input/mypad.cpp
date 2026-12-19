@@ -110,8 +110,11 @@ int myPadSetConfirm(int cross)
 }
 
 /* open-bn: the mode the pads are put in (System Settings > Controller > Pad Mode),
-   PAD_MODE_FILE: '0' (or no file) pressure-sensitive when the pad has it, '1'
-   analog without pressures, '2' digital. Read once, written by myPadSetMode. */
+   PAD_MODE_FILE: '0' pressure-sensitive when the pad has it, '1' (or no file)
+   analog without pressures, '2' digital. Read once, written by myPadSetMode.
+   Analog is the default because asking for pressure mode turns the 8BitDo
+   Retro Receiver for PS from its blue mode to its white one (X/O swapped,
+   pressure mode refused), and bn's menus do not use the pressures. */
 #define PAD_MODE_FILE "/opt0/bn/sysconf/padmode"
 
 static int s_padMode = -1;
@@ -127,7 +130,7 @@ int myPadGetMode()
 				c = 0;
 			close(fd);
 		}
-		s_padMode = c == '1' ? PAD_MODE_ANALOG : c == '2' ? PAD_MODE_DIGITAL : PAD_MODE_PRESSURE;
+		s_padMode = c == '0' ? PAD_MODE_PRESSURE : c == '2' ? PAD_MODE_DIGITAL : PAD_MODE_ANALOG;
 	}
 	return s_padMode;
 }

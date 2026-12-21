@@ -7,7 +7,7 @@
 #include <core>
 #include <bn>
 
-#pragma dynamic 1280
+#pragma dynamic 4096 /* open-bn: Get Media (Sony: 1280) */
 
 #include "wait.inc"
 
@@ -650,6 +650,8 @@ is_common_bg()
  * chosen: "cref=<url>;title=<title>;album=<album>".
  */
 new g_media_args[700];
+/* The labels of the list shown by choose_media (a global: the stack of this script is small). */
+new g_list_args[1024];
 
 /* Shows a list of the count labels of args (btn<n>=...) in the place of the menu and returns the item chosen with
    circle, or -1 for cross or select. */
@@ -727,7 +729,7 @@ choose_media_item(defocus, focus, type)
     new page;
     for (; ; )
     {
-        new args[1024];
+        g_list_args[0] = 0;
         new first = page * 8;
         new shown;
         new next = -1;
@@ -738,21 +740,21 @@ choose_media_item(defocus, focus, type)
             new arg[128];
             getmediaGet(type, i, GETMEDIA_TITLE, title, 96);
             sprintf(arg, "btn%d=%s;", shown, title);
-            append_string(args, arg, 1024);
+            append_string(g_list_args, arg, 1024);
         }
         if (first + shown < count)
         {
             new arg[32];
             next = shown;
             sprintf(arg, "btn%d=Next page >;", next);
-            append_string(args, arg, 1024);
+            append_string(g_list_args, arg, 1024);
         }
         if (page > 0)
         {
             new arg[32];
             prev = next >= 0 ? next + 1 : shown;
             sprintf(arg, "btn%d=< Previous page;", prev);
-            append_string(args, arg, 1024);
+            append_string(g_list_args, arg, 1024);
         }
         new items = shown;
         if (next >= 0)
@@ -763,7 +765,7 @@ choose_media_item(defocus, focus, type)
         {
             items++;
         }
-        new a = choose_media(defocus, focus, args, items, 0);
+        new a = choose_media(defocus, focus, g_list_args, items, 0);
         if (a < 0)
         {
             return 0;
@@ -841,10 +843,10 @@ run_media_list(defocus, focus)
     new cursor;
     for (; ; )
     {
-        new args[1024];
-        sprintf(args, "btn0=Music (%d);btn1=Movies (%d);btn2=Photos (%d);", getmediaCount(GETMEDIA_MUSIC),
+        g_list_args[0] = 0;
+        sprintf(g_list_args, "btn0=Music (%d);btn1=Movies (%d);btn2=Photos (%d);", getmediaCount(GETMEDIA_MUSIC),
             getmediaCount(GETMEDIA_MOVIE), getmediaCount(GETMEDIA_PHOTO));
-        new a = choose_media(defocus, focus, args, 3, cursor);
+        new a = choose_media(defocus, focus, g_list_args, 3, cursor);
         if (a < 0)
         {
             return 0;
@@ -926,7 +928,7 @@ run_dlna_browse(defocus, focus)
             }
         }
         new count = dlnaCount();
-        new args[1024];
+        g_list_args[0] = 0;
         new first = page * 8;
         new shown;
         new next = -1;
@@ -944,21 +946,21 @@ run_dlna_browse(defocus, focus)
             {
                 sprintf(arg, "btn%d=%s;", shown, title);
             }
-            append_string(args, arg, 1024);
+            append_string(g_list_args, arg, 1024);
         }
         if (first + shown < count)
         {
             new arg[32];
             next = shown;
             sprintf(arg, "btn%d=Next page >;", next);
-            append_string(args, arg, 1024);
+            append_string(g_list_args, arg, 1024);
         }
         if (page > 0)
         {
             new arg[32];
             prev = next >= 0 ? next + 1 : shown;
             sprintf(arg, "btn%d=< Previous page;", prev);
-            append_string(args, arg, 1024);
+            append_string(g_list_args, arg, 1024);
         }
         new items = shown;
         if (next >= 0)
@@ -969,7 +971,7 @@ run_dlna_browse(defocus, focus)
         {
             items++;
         }
-        new a = choose_media(defocus, focus, args, items, 0);
+        new a = choose_media(defocus, focus, g_list_args, items, 0);
         if (a < 0)
         {
             if (depth == 0)
@@ -1031,9 +1033,9 @@ run_get_media(defocus, focus)
     new cursor;
     for (; ; )
     {
-        new args[1024];
-        sprintf(args, "btn0=Media server;btn1=My list;");
-        new a = choose_media(defocus, focus, args, 2, cursor);
+        g_list_args[0] = 0;
+        sprintf(g_list_args, "btn0=Media server;btn1=My list;");
+        new a = choose_media(defocus, focus, g_list_args, 2, cursor);
         if (a < 0)
         {
             return 0;

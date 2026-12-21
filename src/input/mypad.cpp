@@ -358,7 +358,13 @@ void myPad::GetData(unsigned short force)
 
 	switch (m_state) {
 	case 0:
-		_InitButtonValues();
+		/* open-bn: not while the port stays empty (port stat 0 last frame too):
+		   pad_button_read below then reads the USB pad given to the port every
+		   frame, and clearing the previous buttons and the repeat state each
+		   frame made every frame a new press, so the menus ran to the end of
+		   their lists */
+		if (m_readMode != 0)
+			_InitButtonValues();
 		m_analog = 0;
 		m_pressMode = 0;
 		ioctl(m_fd, PS2PAD_IOCGETSTAT, &m_readMode);
@@ -398,7 +404,10 @@ void myPad::GetData(unsigned short force)
 			m_state = myPadGetMode() == PAD_MODE_DIGITAL ? 99 : 40;
 			break;
 		case 7:
-			m_state = myPadGetMode() == PAD_MODE_DIGITAL ? 45 : 70;
+			/* open-bn: Pad Mode digital leaves an analog pad in its mode too
+			   (setting it digital turned the 8BitDo receiver white, with X/O
+			   swapped); m_analog stays 0, so its sticks read as centred */
+			m_state = myPadGetMode() == PAD_MODE_DIGITAL ? 99 : 70;
 			break;
 		default:
 			m_state = 99;
@@ -433,18 +442,6 @@ void myPad::GetData(unsigned short force)
 			break;
 		m_analog = 1;
 		m_state = 70;
-		break;
-	case 45: /* open-bn: Pad Mode digital: an analog pad back to digital, locked */
-		m_mode.offs = 0;
-		m_mode.lock = 3;
-		ioctl(m_fd, PS2PAD_IOCSETMODE, &m_mode);
-		m_retry = 0;
-		m_state = 46;
-		break;
-	case 46:
-		ioctl(m_fd, PS2PAD_IOCGETREQSTAT, &s_setModeStat);
-		if (s_setModeStat == 0 || s_setModeStat == 1 || ++m_retry >= 31)
-			m_state = s_setModeStat == 0 ? 0 : 99; /* again from 0: now mode 4 */
 		break;
 	case 70:
 		m_analog = 1;

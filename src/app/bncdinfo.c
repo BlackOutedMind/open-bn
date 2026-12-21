@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/time.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -1885,9 +1886,9 @@ int bnGetMediaGet(int type, int index, int field, char *value, int max)
 #define DLNA_CD "urn:schemas-upnp-org:service:ContentDirectory:1"
 
 typedef struct {
-	int kind; /* DLNA_FOLDER, or the GETMEDIA_* type of a file (-1: another kind of file) */
+	int kind; /* DLNA_FOLDER, DLNA_SERVER, or the GETMEDIA_* type of a file (-1: another kind of file) */
 	char title[96];
-	char ref[256]; /* the object id of a folder, the URL of a file */
+	char ref[256]; /* the object id of a folder, "@<n>" for server n, the URL of a file */
 } DlnaEntry;
 
 static pthread_mutex_t s_dlLock = PTHREAD_MUTEX_INITIALIZER;
@@ -1896,7 +1897,16 @@ static int s_dlCount;
 static int s_dlState = GETMEDIA_IDLE;
 static int s_dlRunning;
 static char s_dlId[256];      /* the folder asked for */
-static char s_dlControl[384]; /* the control URL of the ContentDirectory, once known */
+static char s_dlControl[384]; /* the control URL of the ContentDirectory of the server browsed */
+/* The media servers found at the last look (the top of Media server). */
+#define DLNA_SERVERS 8
+typedef struct {
+	char control[384];
+	char name[96];
+} DlnaServer;
+static DlnaServer s_srv[DLNA_SERVERS];
+static int s_srvCount;
+static time_t s_srvTime;
 
 /* POSTs a SOAP request of action with body to url; returns the length of the body of the answer in reply, or -1. */
 static int http_soap(const char *url, const char *action, const char *body, char *reply, int max)
@@ -1939,8 +1949,9 @@ static int http_soap(const char *url, const char *action, const char *body, char
 	return len;
 }
 
-/* Finds a media server by SSDP: copies the URL of its description into loc; returns 0, or -1. */
-static int dlna_discover(char *loc, int max)
+/* Asks the network for media servers by SSDP and puts the description URLs of up to max of them in locs; returns
+   how many. */
+static int dlna_discover(char locs[][256], int max)
 {
 	static const char msearch[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
 	                              "MX: 2\r\nST: " DLNA_CD "\r\n\r\n";
@@ -1948,16 +1959,18 @@ static int dlna_discover(char *loc, int max)
 	char buf[1536];
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	int tries;
+	int count = 0;
 
 	if (fd < 0)
-		return -1;
+		return 0;
 	memset(&sa, 0, sizeof(sa));
 	sa.sin_family = AF_INET;
 	sa.sin_port = htons(1900);
 	sa.sin_addr.s_addr = inet_addr("239.255.255.250");
-	for (tries = 0; tries < 2; tries++) {
+	/* every answer until 3 s without one; a second ask only if nobody answered */
+	for (tries = 0; tries < 2 && count == 0; tries++) {
 		sendto(fd, msearch, sizeof(msearch) - 1, 0, (struct sockaddr *)&sa, sizeof(sa));
-		while (wait_fd(fd, 0, 3) > 0) {
+		while (count < max && wait_fd(fd, 0, 3) > 0) {
 			int n = recv(fd, buf, sizeof(buf) - 1, 0);
 			char *p;
 
@@ -1968,24 +1981,31 @@ static int dlna_discover(char *loc, int max)
 				if (*p == '\r')
 					p += 2;
 				if (strncasecmp(p, "LOCATION:", 9) == 0) {
+					int i;
+
 					p += 9;
 					while (*p == ' ')
 						p++;
-					snprintf(loc, max, "%.*s", (int)strcspn(p, "\r\n"), p);
-					close(fd);
-					cdinfo_log("getmedia: media server at %s", loc, 0);
-					return 0;
+					snprintf(locs[count], 256, "%.*s", (int)strcspn(p, "\r\n"), p);
+					for (i = 0; i < count && strcmp(locs[i], locs[count]) != 0; i++)
+						;
+					if (i == count) {
+						cdinfo_log("getmedia: media server at %s", locs[count], 0);
+						count++;
+					}
+					break;
 				}
 			}
 		}
 	}
 	close(fd);
-	cdinfo_log("getmedia: no media server answered SSDP%s", "", 0);
-	return -1;
+	if (count == 0)
+		cdinfo_log("getmedia: no media server answered SSDP%s", "", 0);
+	return count;
 }
 
-/* Reads the description at loc and sets s_dlControl to the control URL of its ContentDirectory; returns 0, or -1. */
-static int dlna_control(const char *loc, char *reply)
+/* Reads the description at loc into srv: the control URL of its ContentDirectory and its name; returns 0, or -1. */
+static int dlna_control(const char *loc, char *reply, DlnaServer *srv)
 {
 	char host[128];
 	char path[384];
@@ -2019,25 +2039,33 @@ static int dlna_control(const char *loc, char *reply)
 	/* An absolute path goes to the host and port of the description (UPnP 1.1); URLBase is old and some servers
 	   (Jellyfin) leave their port out of it. */
 	if (strncmp(ctl, "http://", 7) == 0) {
-		snprintf(s_dlControl, sizeof(s_dlControl), "%s", ctl);
+		snprintf(srv->control, sizeof(srv->control), "%s", ctl);
 	} else if (base[0] != 0 && ctl[0] != '/') {
 		int n = strlen(base);
 
 		if (n > 0 && base[n - 1] == '/' && ctl[0] == '/')
 			base[n - 1] = 0;
-		snprintf(s_dlControl, sizeof(s_dlControl), "%s%s%s", base, ctl[0] == '/' ? "" : "/", ctl);
+		snprintf(srv->control, sizeof(srv->control), "%s%s%s", base, ctl[0] == '/' ? "" : "/", ctl);
 	} else if (ctl[0] == '/') {
-		snprintf(s_dlControl, sizeof(s_dlControl), "http://%s:%d%s", host, port, ctl);
+		snprintf(srv->control, sizeof(srv->control), "http://%s:%d%s", host, port, ctl);
 	} else {
 		/* relative to the folder of the description */
 		char *slash = strrchr(path, '/');
 
 		if (slash != 0)
 			slash[1] = 0;
-		snprintf(s_dlControl, sizeof(s_dlControl), "http://%s:%d%s%s", host, port, slash != 0 ? path : "/",
+		snprintf(srv->control, sizeof(srv->control), "http://%s:%d%s%s", host, port, slash != 0 ? path : "/",
 		    ctl);
 	}
-	cdinfo_log("getmedia: ContentDirectory at %s", s_dlControl, 0);
+	srv->name[0] = 0;
+	xml_text(reply, end, "friendlyName", srv->name, sizeof(srv->name));
+	for (cd = srv->name; *cd; cd++)
+		if (*cd == ';')
+			*cd = ',';
+	if (srv->name[0] == 0)
+		snprintf(srv->name, sizeof(srv->name), "%s", host);
+	cdinfo_log("getmedia: ContentDirectory at %s", srv->control, 0);
+	cdinfo_log("getmedia: name %s", srv->name, 0);
 	return 0;
 }
 
@@ -2187,31 +2215,60 @@ static void *dl_thread(void *arg)
 	snprintf(id, sizeof(id), "%s", s_dlId);
 	pthread_mutex_unlock(&s_dlLock);
 	if (reply != 0 && didl != 0 && list != 0) {
-		if (s_dlControl[0] == 0) {
-			char loc[256];
-			char line[512];
-			FILE *f = fopen(GETMEDIA_CONF, "r");
+		if (id[0] == 0) {
+			/* the top: look for the servers again (the server= lines, else SSDP) */
+			char (*locs)[256] = (char (*)[256])malloc(DLNA_SERVERS * 256);
+			int n = 0;
+			int i;
 
-			loc[0] = 0;
-			while (f != 0 && fgets(line, sizeof(line), f) != 0)
-				if (strncmp(line, "server=", 7) == 0)
-					snprintf(loc, sizeof(loc), "%.*s", (int)strcspn(line + 7, "\r\n \t"), line + 7);
-			if (f != 0)
-				fclose(f);
-			if (loc[0] == 0)
-				dlna_discover(loc, sizeof(loc));
-			if (loc[0] == 0)
-				state = GETMEDIA_ERR_NOCONF;
-			else
-				dlna_control(loc, reply);
+			/* coming back to the top within a minute: the servers already found */
+			if (s_srvCount > 0 && time(0) - s_srvTime < 60) {
+				n = s_srvCount;
+			} else if (locs != 0) {
+				s_srvCount = 0;
+				char line[512];
+				FILE *f = fopen(GETMEDIA_CONF, "r");
+
+				while (f != 0 && n < DLNA_SERVERS && fgets(line, sizeof(line), f) != 0)
+					if (strncmp(line, "server=", 7) == 0)
+						snprintf(locs[n++], 256, "%.*s", (int)strcspn(line + 7, "\r\n \t"),
+						    line + 7);
+				if (f != 0)
+					fclose(f);
+				if (n == 0)
+					n = dlna_discover(locs, DLNA_SERVERS);
+				for (i = 0; i < n; i++)
+					if (dlna_control(locs[i], reply, &s_srv[s_srvCount]) == 0)
+						s_srvCount++;
+				s_srvTime = time(0);
+			}
+			free(locs);
+			if (s_srvCount == 0) {
+				state = n == 0 ? GETMEDIA_ERR_NOCONF : GETMEDIA_ERR_NETWORK;
+			} else if (s_srvCount == 1) {
+				snprintf(s_dlControl, sizeof(s_dlControl), "%s", s_srv[0].control);
+				snprintf(id, sizeof(id), "0");
+			} else {
+				/* more than one: the list of the servers */
+				for (count = 0; count < s_srvCount; count++) {
+					list[count].kind = DLNA_SERVER;
+					snprintf(list[count].title, sizeof(list[count].title), "%s", s_srv[count].name);
+					snprintf(list[count].ref, sizeof(list[count].ref), "@%d", count);
+				}
+				state = GETMEDIA_DONE;
+			}
+		} else if (id[0] == '@') {
+			int i = atoi(id + 1);
+
+			if (i >= 0 && i < s_srvCount)
+				snprintf(s_dlControl, sizeof(s_dlControl), "%s", s_srv[i].control);
+			snprintf(id, sizeof(id), "0");
 		}
-		if (s_dlControl[0] != 0) {
+		if (state != GETMEDIA_DONE && id[0] != 0 && s_dlControl[0] != 0) {
 			count = dlna_browse(id, list, reply, didl);
 			state = count > 0 ? GETMEDIA_DONE : count == 0 ? GETMEDIA_ERR_EMPTY : GETMEDIA_ERR_NETWORK;
 			cdinfo_log("getmedia: folder %s", id, 0);
 			cdinfo_log("getmedia: %s%d entries", "", count);
-			if (count < 0)
-				s_dlControl[0] = 0; /* look for the server again next time */
 		}
 	}
 	if (root)
@@ -2239,7 +2296,7 @@ int bnDlnaBrowse(const char *id)
 
 	pthread_mutex_lock(&s_dlLock);
 	if (!s_dlRunning) {
-		snprintf(s_dlId, sizeof(s_dlId), "%s", id[0] ? id : "0");
+		snprintf(s_dlId, sizeof(s_dlId), "%s", id);
 		s_dlState = GETMEDIA_BUSY;
 		pthread_attr_init(&attr);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -2299,7 +2356,7 @@ int bnDlnaGet(int index, int field, char *value, int max)
 	if (index >= 0 && index < s_dlCount) {
 		snprintf(value, max, "%s", field == GETMEDIA_TITLE ? s_dl[index].title : s_dl[index].ref);
 		len = strlen(value);
-		if (field != GETMEDIA_TITLE && s_dl[index].kind != DLNA_FOLDER)
+		if (field != GETMEDIA_TITLE && s_dl[index].kind < DLNA_FOLDER)
 			cdinfo_log("getmedia: file %s", s_dl[index].ref, 0);
 	}
 	pthread_mutex_unlock(&s_dlLock);

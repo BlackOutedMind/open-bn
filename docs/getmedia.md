@@ -12,8 +12,10 @@ after its folder.
 
 ## Media server
 
-bn finds the server with SSDP (multicast to 239.255.255.250:1900, two tries of 3 s). If it is not found,
-or to pick one server, add a `server=` line with the URL of its device description to
+bn finds the servers with SSDP (multicast to 239.255.255.250:1900; it collects answers until 3 s pass
+without one). With more than one, Media server first lists them by name (other UPnP devices, such as AV
+receivers, answer too); with one, it opens its top folder. If none is found, or to pin the servers, add
+`server=` lines (one per server) with the URL of its device description to
 `/opt0/bn/sysconf/getmedia` (MiniDLNA: `http://<ip>:8200/rootDesc.xml`; Jellyfin and others print theirs
 in their logs or show it in a UPnP browser):
 

@@ -40,6 +40,8 @@
 #define GETMEDIA_ALBUM 2
 /* bnDlnaKind of a folder of the media server */
 #define DLNA_FOLDER 9
+/* bnDlnaKind of a media server, in the list of the servers found (the top, when there are more than one) */
+#define DLNA_SERVER 10
 
 #ifdef __cplusplus
 extern "C" {

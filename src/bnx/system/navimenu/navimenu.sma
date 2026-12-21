@@ -893,7 +893,7 @@ run_dlna_browse(defocus, focus)
     new depth;
     new page;
     new reload = 1;
-    sprintf(g_dl_ids[0], "0");
+    g_dl_ids[0][0] = 0; /* the top: the servers found, or the top folder of the only one */
     sprintf(g_dl_titles[0], "Media server");
     for (; ; )
     {
@@ -936,7 +936,7 @@ run_dlna_browse(defocus, focus)
             new title[96];
             new arg[128];
             dlnaGet(i, GETMEDIA_TITLE, title, 96);
-            if (dlnaKind(i) == DLNA_FOLDER)
+            if (dlnaKind(i) == DLNA_FOLDER || dlnaKind(i) == DLNA_SERVER)
             {
                 sprintf(arg, "btn%d=[%s];", shown, title);
             }
@@ -992,7 +992,7 @@ run_dlna_browse(defocus, focus)
             continue;
         }
         new kind = dlnaKind(first + a);
-        if (kind == DLNA_FOLDER)
+        if (kind == DLNA_FOLDER || kind == DLNA_SERVER)
         {
             if (depth + 1 >= DL_DEPTH)
             {

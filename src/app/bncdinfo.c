@@ -2233,10 +2233,10 @@ static void *dl_thread(void *arg)
 			if (s_srvCount > 0 && time(0) - s_srvTime < 60) {
 				n = s_srvCount;
 			} else if (locs != 0) {
-				s_srvCount = 0;
 				char line[512];
 				FILE *f = fopen(GETMEDIA_CONF, "r");
 
+				s_srvCount = 0;
 				while (f != 0 && n < DLNA_SERVERS && fgets(line, sizeof(line), f) != 0)
 					if (strncmp(line, "server=", 7) == 0)
 						snprintf(locs[n++], 256, "%.*s", (int)strcspn(line + 7, "\r\n \t"),

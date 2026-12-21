@@ -2016,16 +2016,25 @@ static int dlna_control(const char *loc, char *reply)
 		return -1;
 	base[0] = 0;
 	xml_text(reply, end, "URLBase", base, sizeof(base));
+	/* An absolute path goes to the host and port of the description (UPnP 1.1); URLBase is old and some servers
+	   (Jellyfin) leave their port out of it. */
 	if (strncmp(ctl, "http://", 7) == 0) {
 		snprintf(s_dlControl, sizeof(s_dlControl), "%s", ctl);
-	} else if (base[0] != 0) {
+	} else if (base[0] != 0 && ctl[0] != '/') {
 		int n = strlen(base);
 
 		if (n > 0 && base[n - 1] == '/' && ctl[0] == '/')
 			base[n - 1] = 0;
 		snprintf(s_dlControl, sizeof(s_dlControl), "%s%s%s", base, ctl[0] == '/' ? "" : "/", ctl);
+	} else if (ctl[0] == '/') {
+		snprintf(s_dlControl, sizeof(s_dlControl), "http://%s:%d%s", host, port, ctl);
 	} else {
-		snprintf(s_dlControl, sizeof(s_dlControl), "http://%s:%d%s%s", host, port, ctl[0] == '/' ? "" : "/",
+		/* relative to the folder of the description */
+		char *slash = strrchr(path, '/');
+
+		if (slash != 0)
+			slash[1] = 0;
+		snprintf(s_dlControl, sizeof(s_dlControl), "http://%s:%d%s%s", host, port, slash != 0 ? path : "/",
 		    ctl);
 	}
 	cdinfo_log("getmedia: ContentDirectory at %s", s_dlControl, 0);
@@ -2090,7 +2099,7 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 		len = strlen(body);
 		snprintf(body + len, sizeof(body) - len,
 		    "</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>%d"
-		    "</StartingIndex><RequestedCount>50</RequestedCount><SortCriteria></SortCriteria></u:Browse>"
+		    "</StartingIndex><RequestedCount>25</RequestedCount><SortCriteria></SortCriteria></u:Browse>"
 		    "</s:Body></s:Envelope>",
 		    start);
 		len = http_soap(s_dlControl, DLNA_CD "#Browse", body, reply, CDINFO_REPLY_MAX);

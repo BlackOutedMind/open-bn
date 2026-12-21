@@ -2152,6 +2152,11 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 			for (q = d->title; *q; q++)
 				if (*q == ';')
 					*q = ',';
+			/* the download page keeps 255 characters of its url: a longer one would be cut */
+			if (strlen(d->ref) >= sizeof(d->ref) - 1) {
+				cdinfo_log("getmedia: url too long, skipped: %s", d->title, 0);
+				d->ref[0] = 0;
+			}
 			if (d->ref[0] != 0 && d->title[0] != 0 && strchr(d->ref, ';') == 0
 			    && (d->kind == DLNA_FOLDER || d->kind >= 0))
 				count++;
@@ -2294,6 +2299,8 @@ int bnDlnaGet(int index, int field, char *value, int max)
 	if (index >= 0 && index < s_dlCount) {
 		snprintf(value, max, "%s", field == GETMEDIA_TITLE ? s_dl[index].title : s_dl[index].ref);
 		len = strlen(value);
+		if (field != GETMEDIA_TITLE && s_dl[index].kind != DLNA_FOLDER)
+			cdinfo_log("getmedia: file %s", s_dl[index].ref, 0);
 	}
 	pthread_mutex_unlock(&s_dlLock);
 	return len;

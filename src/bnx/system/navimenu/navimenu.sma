@@ -1056,6 +1056,9 @@ start_download()
     {
         SystemCommand(SYSCMD_FADEOUT_BG);
     }
-    xmlLoadStart("file:/opt0/bn/script/system/download.xml", _, g_media_args, XMLLOAD_MAIN);
+    /* as the edclient pages do; nextref brings the top menu back after the download (an empty one is a page
+       error) */
+    append_string(g_media_args, ";nextref=$$BUILDIN_TOPMENU$$", 700);
+    xmlLoadStart("$$BUILDIN_DOWNLOAD2$$", "", g_media_args, XMLLOAD_MAIN);
     wait_xml_load();
 }

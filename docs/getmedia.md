@@ -1,13 +1,33 @@
 # Get Media
 
-**Get Media** in the navigation menu (Select) lists the music, movies and photos of a list on a server of
-yours, in three groups: Music, Movies and Photos. Picking an item opens bn's own download page
-(`system/download.xml`), which saves it in an album of the Music, Movie or Photo channel and offers to
-play it.
+**Get Media** in the navigation menu (Select) has two sources:
+
+- **Media server**: browses a DLNA (UPnP AV) media server on your network, folder by folder
+  (folders are shown as `[Name]`, 8 entries a page, cross goes back up).
+- **My list**: the music, movies and photos of a list on a server of yours, in three groups.
+
+Picking a file opens bn's own download page (`system/download.xml`), which saves it in an album of the
+Music, Movie or Photo channel and offers to play it. A file from the media server goes into an album named
+after its folder.
+
+## Media server
+
+bn finds the server with SSDP (multicast to 239.255.255.250:1900, two tries of 3 s). If it is not found,
+or to pick one server, add a `server=` line with the URL of its device description to
+`/opt0/bn/sysconf/getmedia` (MiniDLNA: `http://<ip>:8200/rootDesc.xml`; Jellyfin and others print theirs
+in their logs or show it in a UPnP browser):
+
+```
+server=http://192.168.1.140:8200/rootDesc.xml
+```
+
+The kind of a file comes from its `upnp:class` (audio, video, image); other files can't be downloaded.
+At most 200 entries of a folder are read. `/tmp/cdinfo.log` gets `getmedia:` lines with the server's
+ContentDirectory URL, the folder id and the number of entries.
 
 ## The settings
 
-`/opt0/bn/sysconf/getmedia`: the URL of the list on its first line, `http://` or `https://` (bn speaks
+`/opt0/bn/sysconf/getmedia`: the URL of the list on its first line that is not a `server=` line, `http://` or `https://` (bn speaks
 TLS 1.2 itself, `src/http/brtls.c`; redirects are followed):
 
 ```
@@ -39,4 +59,5 @@ items at every fetch.
 
 The list is fetched by `bnGetMediaStart` (`src/app/bncdinfo.c`, with the HTTP client of the CD lookup), the
 natives `getmedia*` (`src/natives/natives_cdinfo.cpp`, `src/bnx/include/getmedia.inc`) give it to the
-navigation menu (`src/bnx/system/navimenu/navimenu.sma`). PS2 games are not offered yet.
+navigation menu (`src/bnx/system/navimenu/navimenu.sma`). The media server is read by `bnDlnaBrowse` (same
+file) and the natives `dlna*`. PS2 games are not offered yet.

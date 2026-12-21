@@ -192,6 +192,8 @@ static int wait_fd(int fd, int write, int sec)
 }
 
 static int http_request(int https, const char *host, int port, const char *path, const char *query);
+static int http_request_ex(int https, const char *host, int port, const char *path, const char *query,
+    const char *action, const char *body);
 
 /* open-bn: the TLS 1.2 connections (src/http/brtls.c) of the sockets http_request opened for an https URL
    without a proxy; conn_read, conn_wait and conn_close go through them. */
@@ -329,6 +331,14 @@ static int http_get(int https, const char *host, int port, const char *path, con
    the socket, to read the answer from, or -1. */
 static int http_request(int https, const char *host, int port, const char *path, const char *query)
 {
+	return http_request_ex(https, host, port, path, query, 0, 0);
+}
+
+/* http_request, or with action a SOAP POST of body (the SOAPACTION header is action), for the media servers of
+   Get Media. */
+static int http_request_ex(int https, const char *host, int port, const char *path, const char *query,
+    const char *action, const char *body)
+{
 	char target[1024];
 	char proxy[128];
 	const char *chost = host;
@@ -405,11 +415,18 @@ static int http_request(int https, const char *host, int port, const char *path,
 		}
 	}
 
-	snprintf(req, sizeof(req),
-	    "GET %s%s%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\nAccept: */*\r\n"
-	    "Connection: close\r\n\r\n",
-	    target, query && query[0] ? "?" : "", query ? query : "", host,
-	    s_contact[0] ? s_contact : "PS2 music channel");
+	if (action != 0)
+		snprintf(req, sizeof(req),
+		    "POST %s HTTP/1.0\r\nHost: %s:%d\r\nUser-Agent: PSBBN-open-bn/1.0 UPnP/1.0\r\n"
+		    "Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPACTION: \"%s\"\r\nContent-Length: %d\r\n"
+		    "Connection: close\r\n\r\n%s",
+		    target, host, port, action, (int)strlen(body), body);
+	else
+		snprintf(req, sizeof(req),
+		    "GET %s%s%s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn-MusicChannel/1.0 ( %s )\r\n"
+		    "Accept: */*\r\nConnection: close\r\n\r\n",
+		    target, query && query[0] ? "?" : "", query ? query : "", host,
+		    s_contact[0] ? s_contact : "PS2 music channel");
 	n = strlen(req);
 	{
 		struct brtls *t = conn_tls(fd);
@@ -1622,7 +1639,7 @@ int bnCdInfoSaveCover(const char *dir)
 
 /*
  * open-bn: Get Media (the navigation menu): the list of the music, movies and photos offered by a server of the
- * user. GETMEDIA_CONF holds its URL on the first line; the list is text, one item a line, "type|title|url" or
+ * user. GETMEDIA_CONF holds its URL on its first line that is not a server= line; the list is text, one item a line, "type|title|url" or
  * "type|title|url|album" (type music, movie or photo; '#' starts a comment). The script hands an item to the
  * download page of bn (system/download.xml), which puts it in an album of its channel.
  */
@@ -1742,7 +1759,10 @@ static void *gm_thread(void *arg)
 	url[0] = 0;
 	f = fopen(GETMEDIA_CONF, "r");
 	if (f != 0) {
-		if (fgets(url, sizeof(url), f) == 0)
+		/* the first line that is not a server= line (the media server, below) */
+		while (fgets(url, sizeof(url), f) != 0 && strncmp(url, "server=", 7) == 0)
+			url[0] = 0;
+		if (strncmp(url, "server=", 7) == 0)
 			url[0] = 0;
 		fclose(f);
 	}
@@ -1853,5 +1873,419 @@ int bnGetMediaGet(int type, int index, int field, char *value, int max)
 		break;
 	}
 	pthread_mutex_unlock(&s_gmLock);
+	return len;
+}
+
+/*
+ * open-bn: the media server of Get Media, a DLNA (UPnP AV) server on the network: found by SSDP, or named by a
+ * "server=<url of its description>" line of GETMEDIA_CONF; bn browses its ContentDirectory and gives the script
+ * the folders and the files of one folder at a time. A file is fetched by its http URL, as the items of the list.
+ */
+#define DLNA_MAX 200
+#define DLNA_CD "urn:schemas-upnp-org:service:ContentDirectory:1"
+
+typedef struct {
+	int kind; /* DLNA_FOLDER, or the GETMEDIA_* type of a file (-1: another kind of file) */
+	char title[96];
+	char ref[256]; /* the object id of a folder, the URL of a file */
+} DlnaEntry;
+
+static pthread_mutex_t s_dlLock = PTHREAD_MUTEX_INITIALIZER;
+static DlnaEntry *s_dl;
+static int s_dlCount;
+static int s_dlState = GETMEDIA_IDLE;
+static int s_dlRunning;
+static char s_dlId[256];      /* the folder asked for */
+static char s_dlControl[384]; /* the control URL of the ContentDirectory, once known */
+
+/* POSTs a SOAP request of action with body to url; returns the length of the body of the answer in reply, or -1. */
+static int http_soap(const char *url, const char *action, const char *body, char *reply, int max)
+{
+	char host[128];
+	char path[384];
+	int https;
+	int port;
+	int fd;
+	int len = 0;
+	int n;
+	char *b;
+
+	if (parse_url(url, &https, host, sizeof(host), &port, path, sizeof(path)) != 0)
+		return -1;
+	fd = http_request_ex(https, host, port, path, 0, action, body);
+	if (fd < 0)
+		return -1;
+	while (len < max - 1) {
+		if (conn_wait(fd, 15) <= 0)
+			break;
+		n = conn_read(fd, reply + len, max - 1 - len);
+		if (n <= 0)
+			break;
+		len += n;
+	}
+	conn_close(fd);
+	reply[len] = 0;
+	if (strncmp(reply, "HTTP/1.", 7) != 0 || strncmp(reply + 9, "200", 3) != 0) {
+		reply[strcspn(reply, "\r\n")] = 0;
+		cdinfo_log("getmedia: server answered %s", reply, 0);
+		return -1;
+	}
+	b = strstr(reply, "\r\n\r\n");
+	if (b == 0)
+		return -1;
+	b += 4;
+	len -= b - reply;
+	memmove(reply, b, len + 1);
+	return len;
+}
+
+/* Finds a media server by SSDP: copies the URL of its description into loc; returns 0, or -1. */
+static int dlna_discover(char *loc, int max)
+{
+	static const char msearch[] = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
+	                              "MX: 2\r\nST: " DLNA_CD "\r\n\r\n";
+	struct sockaddr_in sa;
+	char buf[1536];
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	int tries;
+
+	if (fd < 0)
+		return -1;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(1900);
+	sa.sin_addr.s_addr = inet_addr("239.255.255.250");
+	for (tries = 0; tries < 2; tries++) {
+		sendto(fd, msearch, sizeof(msearch) - 1, 0, (struct sockaddr *)&sa, sizeof(sa));
+		while (wait_fd(fd, 0, 3) > 0) {
+			int n = recv(fd, buf, sizeof(buf) - 1, 0);
+			char *p;
+
+			if (n <= 0)
+				break;
+			buf[n] = 0;
+			for (p = buf; p != 0; p = strstr(p, "\r\n")) {
+				if (*p == '\r')
+					p += 2;
+				if (strncasecmp(p, "LOCATION:", 9) == 0) {
+					p += 9;
+					while (*p == ' ')
+						p++;
+					snprintf(loc, max, "%.*s", (int)strcspn(p, "\r\n"), p);
+					close(fd);
+					cdinfo_log("getmedia: media server at %s", loc, 0);
+					return 0;
+				}
+			}
+		}
+	}
+	close(fd);
+	cdinfo_log("getmedia: no media server answered SSDP%s", "", 0);
+	return -1;
+}
+
+/* Reads the description at loc and sets s_dlControl to the control URL of its ContentDirectory; returns 0, or -1. */
+static int dlna_control(const char *loc, char *reply)
+{
+	char host[128];
+	char path[384];
+	char ctl[256];
+	char base[256];
+	char *end;
+	char *cd;
+	char *svc;
+	int https;
+	int port;
+	int len;
+
+	if (parse_url(loc, &https, host, sizeof(host), &port, path, sizeof(path)) != 0)
+		return -1;
+	len = http_get(https, host, port, path, 0, reply, CDINFO_REPLY_MAX);
+	if (len < 0)
+		return -1;
+	end = reply + len;
+	cd = strstr(reply, "service:ContentDirectory:");
+	if (cd == 0)
+		return -1;
+	/* the <service> around it */
+	for (svc = cd; svc > reply && strncmp(svc, "<service>", 9) != 0; svc--)
+		;
+	ctl[0] = 0;
+	xml_text(svc, xml_close(svc, end, "service"), "controlURL", ctl, sizeof(ctl));
+	if (ctl[0] == 0)
+		return -1;
+	base[0] = 0;
+	xml_text(reply, end, "URLBase", base, sizeof(base));
+	if (strncmp(ctl, "http://", 7) == 0) {
+		snprintf(s_dlControl, sizeof(s_dlControl), "%s", ctl);
+	} else if (base[0] != 0) {
+		int n = strlen(base);
+
+		if (n > 0 && base[n - 1] == '/' && ctl[0] == '/')
+			base[n - 1] = 0;
+		snprintf(s_dlControl, sizeof(s_dlControl), "%s%s%s", base, ctl[0] == '/' ? "" : "/", ctl);
+	} else {
+		snprintf(s_dlControl, sizeof(s_dlControl), "http://%s:%d%s%s", host, port, ctl[0] == '/' ? "" : "/",
+		    ctl);
+	}
+	cdinfo_log("getmedia: ContentDirectory at %s", s_dlControl, 0);
+	return 0;
+}
+
+/* Appends s to dst with the XML characters escaped. */
+static void xml_escape(char *dst, int max, const char *s)
+{
+	int len = strlen(dst);
+
+	for (; *s && len < max - 7; s++) {
+		const char *e = *s == '&' ? "&amp;"
+		    : *s == '<'           ? "&lt;"
+		    : *s == '>'           ? "&gt;"
+		    : *s == '"'           ? "&quot;"
+		                          : 0;
+
+		if (e != 0) {
+			strcpy(dst + len, e);
+			len += strlen(e);
+		} else {
+			dst[len++] = *s;
+		}
+	}
+	dst[len] = 0;
+}
+
+/* The GETMEDIA_* type of an upnp:class, or -1. */
+static int dlna_type(const char *cls)
+{
+	if (strstr(cls, "audioItem") != 0)
+		return GETMEDIA_MUSIC;
+	if (strstr(cls, "videoItem") != 0)
+		return GETMEDIA_MOVIE;
+	if (strstr(cls, "imageItem") != 0)
+		return GETMEDIA_PHOTO;
+	return -1;
+}
+
+/* Browses the children of folder id, up to DLNA_MAX of them, into list; returns their number, or -1. */
+static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
+{
+	char body[1536];
+	int count = 0;
+	int start = 0;
+	int total = 1;
+
+	while (start < total && count < DLNA_MAX) {
+		char num[16];
+		char *end;
+		char *p;
+		int len;
+		int returned;
+
+		snprintf(body, sizeof(body),
+		    "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope "
+		    "xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+		    "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Browse xmlns:u=\"" DLNA_CD
+		    "\"><ObjectID>");
+		xml_escape(body, sizeof(body), id);
+		len = strlen(body);
+		snprintf(body + len, sizeof(body) - len,
+		    "</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>%d"
+		    "</StartingIndex><RequestedCount>50</RequestedCount><SortCriteria></SortCriteria></u:Browse>"
+		    "</s:Body></s:Envelope>",
+		    start);
+		len = http_soap(s_dlControl, DLNA_CD "#Browse", body, reply, CDINFO_REPLY_MAX);
+		if (len < 0)
+			return count > 0 ? count : -1;
+		end = reply + len;
+		num[0] = 0;
+		xml_text(reply, end, "NumberReturned", num, sizeof(num));
+		returned = atoi(num);
+		num[0] = 0;
+		xml_text(reply, end, "TotalMatches", num, sizeof(num));
+		total = atoi(num);
+		/* the DIDL-Lite document, escaped in <Result> */
+		didl[0] = 0;
+		if (xml_text(reply, end, "Result", didl, CDINFO_REPLY_MAX) != 0)
+			break;
+		end = didl + strlen(didl);
+		for (p = didl; p < end && count < DLNA_MAX;) {
+			char *c = xml_find(p, end, "container");
+			char *i = xml_find(p, end, "item");
+			char *e;
+			char *q;
+			DlnaEntry *d = &list[count];
+
+			if (c == 0 && i == 0)
+				break;
+			if (c != 0 && (i == 0 || c < i)) {
+				char *gt = strchr(c, '>');
+
+				e = xml_close(c, end, "container");
+				d->kind = DLNA_FOLDER;
+				d->ref[0] = 0;
+				q = strstr(c, " id=\"");
+				if (q != 0 && gt != 0 && q < gt)
+					snprintf(d->ref, sizeof(d->ref), "%.*s", (int)strcspn(q + 5, "\""), q + 5);
+			} else {
+				char cls[96];
+
+				e = xml_close(i, end, "item");
+				cls[0] = 0;
+				xml_text(i, e, "upnp:class", cls, sizeof(cls));
+				d->kind = dlna_type(cls);
+				d->ref[0] = 0;
+				xml_text(i, e, "res", d->ref, sizeof(d->ref));
+				c = i;
+			}
+			d->title[0] = 0;
+			xml_text(c, e, "dc:title", d->title, sizeof(d->title));
+			/* the download page takes "name=value;" arguments */
+			for (q = d->title; *q; q++)
+				if (*q == ';')
+					*q = ',';
+			if (d->ref[0] != 0 && d->title[0] != 0 && strchr(d->ref, ';') == 0
+			    && (d->kind == DLNA_FOLDER || d->kind >= 0))
+				count++;
+			p = e + 1;
+		}
+		if (returned <= 0)
+			break;
+		start += returned;
+	}
+	return count;
+}
+
+static void *dl_thread(void *arg)
+{
+	char *reply = (char *)malloc(CDINFO_REPLY_MAX);
+	char *didl = (char *)malloc(CDINFO_REPLY_MAX);
+	DlnaEntry *list = (DlnaEntry *)malloc(DLNA_MAX * sizeof(DlnaEntry));
+	char id[256];
+	int count = -1;
+	int state = GETMEDIA_ERR_NETWORK;
+	uid_t ruid;
+	uid_t euid;
+	uid_t suid;
+	int root;
+
+	root = getresuid(&ruid, &euid, &suid) == 0 && euid != 0 && setresuid(ruid, 0, suid) == 0;
+	pthread_mutex_lock(&s_dlLock);
+	snprintf(id, sizeof(id), "%s", s_dlId);
+	pthread_mutex_unlock(&s_dlLock);
+	if (reply != 0 && didl != 0 && list != 0) {
+		if (s_dlControl[0] == 0) {
+			char loc[256];
+			char line[512];
+			FILE *f = fopen(GETMEDIA_CONF, "r");
+
+			loc[0] = 0;
+			while (f != 0 && fgets(line, sizeof(line), f) != 0)
+				if (strncmp(line, "server=", 7) == 0)
+					snprintf(loc, sizeof(loc), "%.*s", (int)strcspn(line + 7, "\r\n \t"), line + 7);
+			if (f != 0)
+				fclose(f);
+			if (loc[0] == 0)
+				dlna_discover(loc, sizeof(loc));
+			if (loc[0] == 0)
+				state = GETMEDIA_ERR_NOCONF;
+			else
+				dlna_control(loc, reply);
+		}
+		if (s_dlControl[0] != 0) {
+			count = dlna_browse(id, list, reply, didl);
+			state = count > 0 ? GETMEDIA_DONE : count == 0 ? GETMEDIA_ERR_EMPTY : GETMEDIA_ERR_NETWORK;
+			cdinfo_log("getmedia: folder %s", id, 0);
+			cdinfo_log("getmedia: %s%d entries", "", count);
+			if (count < 0)
+				s_dlControl[0] = 0; /* look for the server again next time */
+		}
+	}
+	if (root)
+		setresuid(ruid, euid, suid);
+	free(reply);
+	free(didl);
+	pthread_mutex_lock(&s_dlLock);
+	free(s_dl);
+	s_dl = state == GETMEDIA_DONE ? list : 0;
+	s_dlCount = state == GETMEDIA_DONE ? count : 0;
+	if (state != GETMEDIA_DONE)
+		free(list);
+	s_dlState = state;
+	s_dlRunning = 0;
+	pthread_mutex_unlock(&s_dlLock);
+	return 0;
+}
+
+/* Starts browsing folder id of the media server ("" or "0": its root) in the background; returns 0, or -1. */
+int bnDlnaBrowse(const char *id)
+{
+	pthread_t th;
+	pthread_attr_t attr;
+	int ret = -1;
+
+	pthread_mutex_lock(&s_dlLock);
+	if (!s_dlRunning) {
+		snprintf(s_dlId, sizeof(s_dlId), "%s", id[0] ? id : "0");
+		s_dlState = GETMEDIA_BUSY;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&th, &attr, dl_thread, 0) == 0) {
+			s_dlRunning = 1;
+			ret = 0;
+		} else {
+			s_dlState = GETMEDIA_ERR_NETWORK;
+		}
+		pthread_attr_destroy(&attr);
+	}
+	pthread_mutex_unlock(&s_dlLock);
+	return ret;
+}
+
+int bnDlnaState(void)
+{
+	int state;
+
+	pthread_mutex_lock(&s_dlLock);
+	state = s_dlState;
+	pthread_mutex_unlock(&s_dlLock);
+	return state;
+}
+
+int bnDlnaCount(void)
+{
+	int n;
+
+	pthread_mutex_lock(&s_dlLock);
+	n = s_dlCount;
+	pthread_mutex_unlock(&s_dlLock);
+	return n;
+}
+
+/* The kind of entry index (DLNA_FOLDER or a GETMEDIA_* type), or -2. */
+int bnDlnaKind(int index)
+{
+	int kind = -2;
+
+	pthread_mutex_lock(&s_dlLock);
+	if (index >= 0 && index < s_dlCount)
+		kind = s_dl[index].kind;
+	pthread_mutex_unlock(&s_dlLock);
+	return kind;
+}
+
+/* Copies the title (field GETMEDIA_TITLE) or the folder id / file URL (GETMEDIA_URL) of entry index into value;
+   returns its length, or -1. */
+int bnDlnaGet(int index, int field, char *value, int max)
+{
+	int len = -1;
+
+	if (max <= 0)
+		return -1;
+	pthread_mutex_lock(&s_dlLock);
+	if (index >= 0 && index < s_dlCount) {
+		snprintf(value, max, "%s", field == GETMEDIA_TITLE ? s_dl[index].title : s_dl[index].ref);
+		len = strlen(value);
+	}
+	pthread_mutex_unlock(&s_dlLock);
 	return len;
 }

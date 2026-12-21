@@ -795,21 +795,27 @@ choose_media_item(defocus, focus, type)
     return 0;
 }
 
-/* Get Media: fetches the list, then Music / Movies / Photos and their items; returns 1 with g_media_args set for
-   the item to download, 0 when the menu comes back. */
-run_get_media(defocus, focus)
+/* A "Loading..." label in the place of the menu. */
+create_wait_label(defocus, text[])
 {
-    sndSePlay(SE_OPEN);
+    new wait = CreateLabel(defocus);
+    SetPos(wait, 130.0, -15.0, 0.0, 0);
+    SetColor(wait, 0.7843, 0.7843, 0.7843, 1.0);
+    SetOptionI(wait, TAG("ZSRT"), ZSORT_OVERLAY);
+    SetOptionS(wait, TAG("UTF8"), text);
+    SetOptionI(wait, TAG("FSIZ"), 15);
+    SetOptionI(wait, TAG("HALN"), ALIGN_CENTER);
+    SetOptionI(wait, TAG("VALN"), ALIGN_CENTER);
+    return wait;
+}
+
+/* My list: fetches the list, then Music / Movies / Photos and their items; returns 1 with g_media_args set for
+   the item to download, 0 for cross. */
+run_media_list(defocus, focus)
+{
     getmediaStart();
     {
-        new wait = CreateLabel(defocus);
-        SetPos(wait, 130.0, -15.0, 0.0, 0);
-        SetColor(wait, 0.7843, 0.7843, 0.7843, 1.0);
-        SetOptionI(wait, TAG("ZSRT"), ZSORT_OVERLAY);
-        SetOptionS(wait, TAG("UTF8"), "Loading the list...");
-        SetOptionI(wait, TAG("FSIZ"), 15);
-        SetOptionI(wait, TAG("HALN"), ALIGN_CENTER);
-        SetOptionI(wait, TAG("VALN"), ALIGN_CENTER);
+        new wait = create_wait_label(defocus, "Loading the list...");
         while (getmediaState() == GETMEDIA_BUSY)
         {
             sleep;
@@ -819,7 +825,7 @@ run_get_media(defocus, focus)
     new state = getmediaState();
     if (state == GETMEDIA_ERR_NOCONF)
     {
-        media_message("Get Media has no list yet.\n\nPut the URL of your list on the first line of /opt0/bn/sysconf/getmedia.");
+        media_message("Get Media has no list yet.\n\nPut the URL of your list on a line of /opt0/bn/sysconf/getmedia.");
         return 0;
     }
     if (state == GETMEDIA_ERR_EMPTY)
@@ -850,6 +856,190 @@ run_get_media(defocus, focus)
             continue;
         }
         if (choose_media_item(defocus, focus, a))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Media server: the folders of the DLNA server, one at a time. g_dl_ids holds the ids of the folders opened, from
+ * the top ("0"); g_dl_titles their names (the album of a file downloaded).
+ */
+const DL_DEPTH = 12;
+new g_dl_ids[DL_DEPTH][128];
+new g_dl_titles[DL_DEPTH][64];
+
+/* Reads folder id of the media server; returns the GETMEDIA_* state. */
+dlna_read(defocus, id[])
+{
+    if (dlnaBrowse(id) < 0)
+    {
+        return GETMEDIA_ERR_NETWORK;
+    }
+    new wait = create_wait_label(defocus, "Loading the media server...");
+    while (dlnaState() == GETMEDIA_BUSY)
+    {
+        sleep;
+    }
+    Destroy(wait);
+    return dlnaState();
+}
+
+/* Browses the media server; returns 1 with g_media_args set for the file to download, 0 for cross at the top. */
+run_dlna_browse(defocus, focus)
+{
+    new depth;
+    new page;
+    new reload = 1;
+    sprintf(g_dl_ids[0], "0");
+    sprintf(g_dl_titles[0], "Media server");
+    for (; ; )
+    {
+        if (reload)
+        {
+            new state = dlna_read(defocus, g_dl_ids[depth]);
+            reload = 0;
+            if (state != GETMEDIA_DONE)
+            {
+                if (state == GETMEDIA_ERR_NOCONF)
+                {
+                    media_message("No media server found on the network.\n\nPut the URL of its description in /opt0/bn/sysconf/getmedia as a line server=http://<ip>:<port>/<description>.xml");
+                }
+                else if (state == GETMEDIA_ERR_EMPTY)
+                {
+                    media_message("This folder is empty.");
+                }
+                else
+                {
+                    media_message("Cannot read the media server.\n\nCheck the network and the server.");
+                }
+                if (depth == 0)
+                {
+                    return 0;
+                }
+                depth--;
+                page = 0;
+                reload = 1;
+                continue;
+            }
+        }
+        new count = dlnaCount();
+        new args[1024];
+        new first = page * 8;
+        new shown;
+        new next = -1;
+        new prev = -1;
+        for (new i = first; i < count && shown < 8; i++, shown++)
+        {
+            new title[96];
+            new arg[128];
+            dlnaGet(i, GETMEDIA_TITLE, title, 96);
+            if (dlnaKind(i) == DLNA_FOLDER)
+            {
+                sprintf(arg, "btn%d=[%s];", shown, title);
+            }
+            else
+            {
+                sprintf(arg, "btn%d=%s;", shown, title);
+            }
+            append_string(args, arg, 1024);
+        }
+        if (first + shown < count)
+        {
+            new arg[32];
+            next = shown;
+            sprintf(arg, "btn%d=Next page >;", next);
+            append_string(args, arg, 1024);
+        }
+        if (page > 0)
+        {
+            new arg[32];
+            prev = next >= 0 ? next + 1 : shown;
+            sprintf(arg, "btn%d=< Previous page;", prev);
+            append_string(args, arg, 1024);
+        }
+        new items = shown;
+        if (next >= 0)
+        {
+            items++;
+        }
+        if (prev >= 0)
+        {
+            items++;
+        }
+        new a = choose_media(defocus, focus, args, items, 0);
+        if (a < 0)
+        {
+            if (depth == 0)
+            {
+                return 0;
+            }
+            depth--;
+            page = 0;
+            reload = 1;
+            continue;
+        }
+        if (a == next)
+        {
+            page++;
+            continue;
+        }
+        if (a == prev)
+        {
+            page--;
+            continue;
+        }
+        new kind = dlnaKind(first + a);
+        if (kind == DLNA_FOLDER)
+        {
+            if (depth + 1 >= DL_DEPTH)
+            {
+                media_message("This folder is too deep.");
+                continue;
+            }
+            depth++;
+            dlnaGet(first + a, GETMEDIA_URL, g_dl_ids[depth], 128);
+            dlnaGet(first + a, GETMEDIA_TITLE, g_dl_titles[depth], 64);
+            page = 0;
+            reload = 1;
+            continue;
+        }
+        if (kind != GETMEDIA_MUSIC && kind != GETMEDIA_MOVIE && kind != GETMEDIA_PHOTO)
+        {
+            media_message("This kind of file cannot be downloaded.");
+            continue;
+        }
+        {
+            new url[256];
+            new title[96];
+            dlnaGet(first + a, GETMEDIA_URL, url, 256);
+            dlnaGet(first + a, GETMEDIA_TITLE, title, 96);
+            sprintf(g_media_args, "cref=%s;title=%s;album=%s", url, title, g_dl_titles[depth]);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Get Media: Media server (DLNA) or My list; returns 1 with g_media_args set for the item to download, 0 when the
+   menu comes back. */
+run_get_media(defocus, focus)
+{
+    sndSePlay(SE_OPEN);
+    new cursor;
+    for (; ; )
+    {
+        new args[1024];
+        sprintf(args, "btn0=Media server;btn1=My list;");
+        new a = choose_media(defocus, focus, args, 2, cursor);
+        if (a < 0)
+        {
+            return 0;
+        }
+        cursor = a;
+        if (a == 0 ? run_dlna_browse(defocus, focus) : run_media_list(defocus, focus))
         {
             return 1;
         }

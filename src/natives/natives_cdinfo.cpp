@@ -159,6 +159,63 @@ static cell AMX_NATIVE_CALL n_getmediaGet(AMX *amx, cell *params)
 	return len;
 }
 
+/* dlnaBrowse(id): starts reading the folder id of the media server ("" = its top); returns 0, or -1. */
+static cell AMX_NATIVE_CALL n_dlnaBrowse(AMX *amx, cell *params)
+{
+	char id[256];
+	cell *cptr;
+	int len;
+
+	if (amx_GetAddr(amx, params[1], &cptr) != AMX_ERR_NONE)
+		return -1;
+	amx_StrLen(cptr, &len);
+	if (len >= (int)sizeof(id))
+		return -1;
+	amx_GetString(id, cptr);
+	return bnDlnaBrowse(id);
+}
+
+/* dlnaState(): GETMEDIA_* of the last folder read. */
+static cell AMX_NATIVE_CALL n_dlnaState(AMX *amx, cell *params)
+{
+	return bnDlnaState();
+}
+
+/* dlnaCount(): the entries of the folder. */
+static cell AMX_NATIVE_CALL n_dlnaCount(AMX *amx, cell *params)
+{
+	return bnDlnaCount();
+}
+
+/* dlnaKind(index): DLNA_FOLDER or the GETMEDIA_* type of an entry; -2 if there is none. */
+static cell AMX_NATIVE_CALL n_dlnaKind(AMX *amx, cell *params)
+{
+	return bnDlnaKind(params[1]);
+}
+
+/* dlnaGet(index, field, value[], maxlength): the title (GETMEDIA_TITLE) or the folder id or file url (GETMEDIA_URL)
+   of an entry, packed; returns its length, or -1. */
+static cell AMX_NATIVE_CALL n_dlnaGet(AMX *amx, cell *params)
+{
+	char value[256];
+	cell *cptr;
+	int max = params[4] * 4;
+	int len;
+
+	if (max > (int)sizeof(value))
+		max = sizeof(value);
+	len = bnDlnaGet(params[1], params[2], value, max);
+	if (len < 0)
+		return -1;
+	if (!amx_addr_ok(amx, params[3], params[3] + len)) {
+		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
+		return 0;
+	}
+	amx_GetAddr(amx, params[3], &cptr);
+	amx_SetString(cptr, value, 1);
+	return len;
+}
+
 AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "cdinfoLookup", n_cdinfoLookup },
 	{ "cdinfoState", n_cdinfoState },
@@ -170,5 +227,10 @@ AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "getmediaState", n_getmediaState },
 	{ "getmediaCount", n_getmediaCount },
 	{ "getmediaGet", n_getmediaGet },
+	{ "dlnaBrowse", n_dlnaBrowse },
+	{ "dlnaState", n_dlnaState },
+	{ "dlnaCount", n_dlnaCount },
+	{ "dlnaKind", n_dlnaKind },
+	{ "dlnaGet", n_dlnaGet },
 	{ 0, 0 },
 };

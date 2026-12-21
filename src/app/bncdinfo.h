@@ -38,6 +38,8 @@
 #define GETMEDIA_TITLE 0
 #define GETMEDIA_URL 1
 #define GETMEDIA_ALBUM 2
+/* bnDlnaKind of a folder of the media server */
+#define DLNA_FOLDER 9
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,6 +55,11 @@ int bnGetMediaStart(void);
 int bnGetMediaState(void);
 int bnGetMediaCount(int type);
 int bnGetMediaGet(int type, int index, int field, char *value, int max);
+int bnDlnaBrowse(const char *id);
+int bnDlnaState(void);
+int bnDlnaCount(void);
+int bnDlnaKind(int index);
+int bnDlnaGet(int index, int field, char *value, int max);
 
 #ifdef __cplusplus
 }

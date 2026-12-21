@@ -29,3 +29,15 @@ native getmediaState();
 native getmediaCount(type);
 /* Copies a field of item index of type into value, packed; returns its length, or -1. */
 native getmediaGet(type, index, field, value[], maxlength);
+
+/* The media server (DLNA) on the network: the server= line of /opt0/bn/sysconf/getmedia, else the first one found. */
+/* dlnaKind of a folder. */
+const DLNA_FOLDER = 9;
+/* Starts reading folder id ("" = the top); returns 0, or -1. dlnaState then gives GETMEDIA_*. */
+native dlnaBrowse(id[]);
+native dlnaState();
+native dlnaCount();
+/* DLNA_FOLDER or GETMEDIA_MUSIC/MOVIE/PHOTO; -2 if there is no such entry. */
+native dlnaKind(index);
+/* GETMEDIA_TITLE, or GETMEDIA_URL (folder id or file url), packed; returns its length, or -1. */
+native dlnaGet(index, field, value[], maxlength);

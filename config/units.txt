@@ -27,6 +27,7 @@ src/app/bnmisc.cpp | -fno-exceptions -DNDEBUG
 src/app/bncdsearch.cpp | -fno-exceptions -DNDEBUG
 src/app/bncdinfo.c | -DNDEBUG
 src/app/bnflac.c | -Iref/dr_flac-0.13.5 -DNDEBUG
+src/app/bnmusicdb.c | -DNDEBUG
 src/app/bnsysconf.cpp | -fno-exceptions -DNDEBUG
 src/app/buffer_tostring.cpp | -fno-exceptions -DNDEBUG
 src/thread/thposixthread_nocode.cpp | -fno-exceptions

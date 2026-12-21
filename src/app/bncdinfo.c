@@ -26,6 +26,7 @@
 #include "lib/resuid.h"
 #include "bncdinfo.h"
 #include "http/brtls.h"
+#include "bnmusicdb.h"
 
 /* Four optional lines: the URL of the CDDB server or "0" for none; the hello of the CDDB protocol ("user host client
    version", or only an email address); the URL of the MusicBrainz web service or "0" for none; "host:port" of an
@@ -2216,6 +2217,13 @@ static void *dl_thread(void *arg)
 	pthread_mutex_unlock(&s_dlLock);
 	if (reply != 0 && didl != 0 && list != 0) {
 		if (id[0] == 0) {
+			static int dumped;
+
+			/* the layout of the music database, once a run, for the album import (/tmp/musicdb.txt) */
+			if (!dumped) {
+				dumped = 1;
+				bnMusicDbDump();
+			}
 			/* the top: look for the servers again (the server= lines, else SSDP) */
 			char (*locs)[256] = (char (*)[256])malloc(DLNA_SERVERS * 256);
 			int n = 0;

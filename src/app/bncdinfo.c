@@ -2218,16 +2218,16 @@ static void *dl_thread(void *arg)
 	if (reply != 0 && didl != 0 && list != 0) {
 		if (id[0] == 0) {
 			static int dumped;
+			/* the top: look for the servers again (the server= lines, else SSDP) */
+			char (*locs)[256] = (char (*)[256])malloc(DLNA_SERVERS * 256);
+			int n = 0;
+			int i;
 
 			/* the layout of the music database, once a run, for the album import (/tmp/musicdb.txt) */
 			if (!dumped) {
 				dumped = 1;
 				bnMusicDbDump();
 			}
-			/* the top: look for the servers again (the server= lines, else SSDP) */
-			char (*locs)[256] = (char (*)[256])malloc(DLNA_SERVERS * 256);
-			int n = 0;
-			int i;
 
 			/* coming back to the top within a minute: the servers already found */
 			if (s_srvCount > 0 && time(0) - s_srvTime < 60) {

@@ -63,6 +63,19 @@ int bnDlnaCount(void);
 int bnDlnaKind(int index);
 int bnDlnaGet(int index, int field, char *value, int max);
 
+/* bnDlnaImportState, besides the GETMEDIA_* ones */
+#define GETMEDIA_ERR_FORMAT -4 /* no FLAC file in the folder */
+#define GETMEDIA_ERR_DISK -5 /* the album could not be written */
+#define GETMEDIA_ERR_CANCEL -6
+
+/* Imports the music files of the folder browsed last as the album album of the Music channel, in the background;
+   returns 0, or -1. */
+int bnDlnaImportStart(const char *album);
+/* GETMEDIA_* of the import; *done = files handled, *total = music files of the folder. */
+int bnDlnaImportState(int *done, int *total);
+/* Stops the import after the file being imported; nothing of it is kept. */
+void bnDlnaImportCancel(void);
+
 #ifdef __cplusplus
 }
 #endif

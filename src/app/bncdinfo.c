@@ -18,6 +18,7 @@
 #include <sys/ioctl.h>
 #include <sys/time.h>
 #include <time.h>
+#include <dirent.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -27,6 +28,7 @@
 #include "bncdinfo.h"
 #include "http/brtls.h"
 #include "bnmusicdb.h"
+#include "bnflac.h"
 
 /* Four optional lines: the URL of the CDDB server or "0" for none; the hello of the CDDB protocol ("user host client
    version", or only an email address); the URL of the MusicBrainz web service or "0" for none; "host:port" of an
@@ -478,7 +480,15 @@ static int parse_url(const char *url, int *https, char *host, int hmax, int *por
 }
 
 /* Downloads url into the file dst (through dst.new), following up to 5 redirects; returns its size, or -1. */
+static int http_fetch_file_max(const char *url, const char *dst, int max);
+
 static int http_fetch_file(const char *url, const char *dst)
+{
+	return http_fetch_file_max(url, dst, CDINFO_COVER_MAX);
+}
+
+/* Same, for a file of up to max bytes; a body shorter than its Content-Length is an error. */
+static int http_fetch_file_max(const char *url, const char *dst, int max)
 {
 	char cur[512];
 	char host[128];
@@ -548,8 +558,14 @@ static int http_fetch_file(const char *url, const char *dst)
 		{
 			int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 			int size = 0;
+			int want = -1;
+			char *cl = head;
 			char buf[4096];
 			char *body = end + 4;
+
+			for (; (cl = strstr(cl, "\n")) != 0 && cl < end; cl++)
+				if (strncasecmp(cl + 1, "Content-Length:", 15) == 0)
+					want = atoi(cl + 16);
 
 			if (out < 0) {
 				conn_close(fd);
@@ -558,15 +574,14 @@ static int http_fetch_file(const char *url, const char *dst)
 			n = len - (body - head);
 			if (n > 0 && write(out, body, n) == n)
 				size = n;
-			while (size < CDINFO_COVER_MAX && conn_wait(fd, 15) > 0
-			    && (n = conn_read(fd, buf, sizeof(buf))) > 0) {
+			while (size < max && conn_wait(fd, 15) > 0 && (n = conn_read(fd, buf, sizeof(buf))) > 0) {
 				if (write(out, buf, n) != n)
 					break;
 				size += n;
 			}
 			close(out);
 			conn_close(fd);
-			if (size <= 0 || size >= CDINFO_COVER_MAX || rename(tmp, dst) != 0) {
+			if (size <= 0 || size >= max || (want >= 0 && size != want) || rename(tmp, dst) != 0) {
 				unlink(tmp);
 				return -1;
 			}
@@ -1890,6 +1905,9 @@ typedef struct {
 	int kind; /* DLNA_FOLDER, DLNA_SERVER, or the GETMEDIA_* type of a file (-1: another kind of file) */
 	char title[96];
 	char ref[256]; /* the object id of a folder, "@<n>" for server n, the URL of a file */
+	char artist[64]; /* of a music file */
+	char art[256]; /* the URL of the cover of a music file's album */
+	int trackno; /* of a music file, 0 when unknown */
 } DlnaEntry;
 
 static pthread_mutex_t s_dlLock = PTHREAD_MUTEX_INITIALIZER;
@@ -2161,6 +2179,9 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 				e = xml_close(c, end, "container");
 				d->kind = DLNA_FOLDER;
 				d->ref[0] = 0;
+				d->artist[0] = 0;
+				d->art[0] = 0;
+				d->trackno = 0;
 				q = strstr(c, " id=\"");
 				if (q != 0 && gt != 0 && q < gt)
 					snprintf(d->ref, sizeof(d->ref), "%.*s", (int)strcspn(q + 5, "\""), q + 5);
@@ -2173,6 +2194,14 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 				d->kind = dlna_type(cls);
 				d->ref[0] = 0;
 				xml_text(i, e, "res", d->ref, sizeof(d->ref));
+				d->artist[0] = 0;
+				if (xml_text(i, e, "upnp:artist", d->artist, sizeof(d->artist)) != 0)
+					xml_text(i, e, "dc:creator", d->artist, sizeof(d->artist));
+				d->art[0] = 0;
+				xml_text(i, e, "upnp:albumArtURI", d->art, sizeof(d->art));
+				cls[0] = 0;
+				xml_text(i, e, "upnp:originalTrackNumber", cls, sizeof(cls));
+				d->trackno = atoi(cls);
 				c = i;
 			}
 			d->title[0] = 0;
@@ -2259,6 +2288,7 @@ static void *dl_thread(void *arg)
 			} else {
 				/* more than one: the list of the servers */
 				for (count = 0; count < s_srvCount; count++) {
+					memset(&list[count], 0, sizeof(list[count]));
 					list[count].kind = DLNA_SERVER;
 					snprintf(list[count].title, sizeof(list[count].title), "%s", s_srv[count].name);
 					snprintf(list[count].ref, sizeof(list[count].ref), "@%d", count);
@@ -2369,4 +2399,307 @@ int bnDlnaGet(int index, int field, char *value, int max)
 	}
 	pthread_mutex_unlock(&s_dlLock);
 	return len;
+}
+
+/*
+ * open-bn: importing the music files of the folder browsed last as an album of the Music channel, the way a CD rip
+ * is stored: /opt2/MusicCh/contents/<8 hex>/<yyyymmddhhmmss>/trackNN.pcm (44.1 kHz 16-bit stereo, a whole number
+ * of CD sectors), a "bitrate" file, the cover as ../cover.jpg, and the rows of music.db (bnmusicdb.c). FLAC files are
+ * decoded by bnflac.c; other files are skipped.
+ */
+#define MUSIC_CONTENTS "/opt2/MusicCh/contents"
+#define IMPORT_MAX 99
+
+static pthread_mutex_t s_imLock = PTHREAD_MUTEX_INITIALIZER;
+static DlnaEntry *s_im;
+static int s_imCount;
+static int s_imState = GETMEDIA_IDLE;
+static int s_imDone;
+static int s_imRunning;
+static int s_imCancel;
+static char s_imAlbum[96];
+
+static void im_set(int state, int done)
+{
+	pthread_mutex_lock(&s_imLock);
+	if (state != GETMEDIA_IDLE)
+		s_imState = state;
+	if (done >= 0)
+		s_imDone = done;
+	pthread_mutex_unlock(&s_imLock);
+}
+
+/* Pads the file at path with silence up to a whole number of CD sectors (2352 bytes); returns its size, or -1. */
+static long im_pad(const char *path)
+{
+	static const char zero[2352] = { 0 };
+	struct stat st;
+	FILE *f;
+	long pad;
+
+	if (stat(path, &st) != 0)
+		return -1;
+	pad = (2352 - st.st_size % 2352) % 2352;
+	if (pad == 0)
+		return st.st_size;
+	f = fopen(path, "ab");
+	if (f == 0)
+		return -1;
+	fwrite(zero, 1, pad, f);
+	fclose(f);
+	return st.st_size + pad;
+}
+
+/* Copies the "bitrate" file of an album already ripped into dir; there may be none. */
+static void im_bitrate(const char *dir)
+{
+	DIR *d = opendir(MUSIC_CONTENTS);
+	struct dirent *e;
+	char data[64];
+	int len = -1;
+
+	while (d != 0 && len < 0 && (e = readdir(d)) != 0) {
+		DIR *d2;
+		struct dirent *e2;
+		char sub[192];
+
+		if (e->d_name[0] == '.')
+			continue;
+		snprintf(sub, sizeof(sub), MUSIC_CONTENTS "/%s", e->d_name);
+		d2 = opendir(sub);
+		while (d2 != 0 && len < 0 && (e2 = readdir(d2)) != 0) {
+			char path[320];
+			int fd;
+
+			if (e2->d_name[0] == '.')
+				continue;
+			snprintf(path, sizeof(path), "%s/%s/bitrate", sub, e2->d_name);
+			fd = open(path, O_RDONLY);
+			if (fd >= 0) {
+				len = read(fd, data, sizeof(data));
+				close(fd);
+			}
+		}
+		if (d2 != 0)
+			closedir(d2);
+	}
+	if (d != 0)
+		closedir(d);
+	if (len > 0) {
+		char path[160];
+		int fd;
+
+		snprintf(path, sizeof(path), "%s/bitrate", dir);
+		fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+		if (fd >= 0) {
+			write(fd, data, len);
+			close(fd);
+		}
+	}
+}
+
+static void *im_thread(void *arg)
+{
+	MusicTrack *tracks = (MusicTrack *)malloc(IMPORT_MAX * sizeof(MusicTrack));
+	char album[96];
+	char artist[64];
+	char top[96];
+	char dir[128];
+	char tmp[140];
+	char date[24];
+	char stamp[16];
+	const char *art = 0;
+	unsigned hash = 5381;
+	time_t now = time(0);
+	struct tm tm;
+	int n = 0;
+	int i;
+	int state = GETMEDIA_DONE;
+	int cancelled = 0;
+	uid_t ruid;
+	uid_t euid;
+	uid_t suid;
+	int root;
+
+	root = getresuid(&ruid, &euid, &suid) == 0 && euid != 0 && setresuid(ruid, 0, suid) == 0;
+	pthread_mutex_lock(&s_imLock);
+	snprintf(album, sizeof(album), "%s", s_imAlbum);
+	pthread_mutex_unlock(&s_imLock);
+	artist[0] = 0;
+	for (i = 0; i < s_imCount && artist[0] == 0; i++)
+		snprintf(artist, sizeof(artist), "%s", s_im[i].artist);
+	for (i = 0; i < s_imCount && art == 0; i++)
+		if (s_im[i].art[0] != 0)
+			art = s_im[i].art;
+	/* the folder: a hash of the album and artist in place of the disc id, then the time, as a rip */
+	for (i = 0; album[i]; i++)
+		hash = hash * 33 + (unsigned char)album[i];
+	for (i = 0; artist[i]; i++)
+		hash = hash * 33 + (unsigned char)artist[i];
+	localtime_r(&now, &tm);
+	strftime(stamp, sizeof(stamp), "%Y%m%d%H%M%S", &tm);
+	strftime(date, sizeof(date), "%Y-%m-%d %H:%M:%S", &tm);
+	snprintf(top, sizeof(top), MUSIC_CONTENTS "/%08x", hash);
+	snprintf(dir, sizeof(dir), "%s/%s", top, stamp);
+	mkdir("/opt2/MusicCh", 0755);
+	mkdir(MUSIC_CONTENTS, 0755);
+	mkdir(top, 0755);
+	if (tracks == 0 || mkdir(dir, 0755) != 0) {
+		cdinfo_log("getmedia: import: cannot make %s", dir, 0);
+		state = GETMEDIA_ERR_DISK;
+	}
+	cdinfo_log("getmedia: import into %s", dir, 0);
+	snprintf(tmp, sizeof(tmp), "%s/dl.tmp", dir);
+	for (i = 0; state == GETMEDIA_DONE && i < s_imCount && n < IMPORT_MAX; i++) {
+		DlnaEntry *t = &s_im[i];
+		MusicTrack *m = &tracks[n];
+		unsigned frames = 0;
+		int r;
+
+		pthread_mutex_lock(&s_imLock);
+		cancelled = s_imCancel;
+		pthread_mutex_unlock(&s_imLock);
+		if (cancelled)
+			break;
+		/* up to 1 GB (a long FLAC track is a few hundred MB at most) */
+		if (http_fetch_file_max(t->ref, tmp, 1024 * 1024 * 1024) <= 0) {
+			cdinfo_log("getmedia: import: cannot download %s", t->ref, 0);
+			im_set(GETMEDIA_IDLE, i + 1);
+			continue;
+		}
+		snprintf(m->path, sizeof(m->path), "%s/track%02d.pcm", dir, n + 1);
+		r = bnFlacToPcm(tmp, m->path, 0, &frames);
+		remove(tmp);
+		if (r == BNFLAC_ERR_WRITE) {
+			cdinfo_log("getmedia: import: cannot write %s (disk full?)", m->path, 0);
+			state = GETMEDIA_ERR_DISK;
+			break;
+		}
+		if (r != 0) {
+			cdinfo_log("getmedia: import: not a FLAC file, skipped: %s", t->title, 0);
+			im_set(GETMEDIA_IDLE, i + 1);
+			continue;
+		}
+		m->bytes = im_pad(m->path);
+		snprintf(m->title, sizeof(m->title), "%s", t->title);
+		m->trackno = n + 1;
+		cdinfo_log("getmedia: import: %s", m->title, (int)frames);
+		n++;
+		im_set(GETMEDIA_IDLE, i + 1);
+	}
+	if (state == GETMEDIA_DONE && (cancelled || n == 0)) {
+		state = cancelled ? GETMEDIA_IDLE : GETMEDIA_ERR_FORMAT;
+	}
+	if (state == GETMEDIA_DONE) {
+		im_bitrate(dir);
+		if (art != 0) {
+			char cover[128];
+
+			snprintf(cover, sizeof(cover), "%s/cover.jpg", top);
+			if (access(cover, F_OK) != 0 && http_fetch_file(art, cover) > 0)
+				chmod(cover, 0755);
+		}
+		if (bnMusicDbAddAlbum(dir, album, artist[0] ? artist : "Unknown Artist", tracks, n, date) != 0) {
+			cdinfo_log("getmedia: import: cannot write music.db%s", "", 0);
+			state = GETMEDIA_ERR_DISK;
+		} else {
+			cdinfo_log("getmedia: import: album saved, %s%d tracks", "", n);
+		}
+	}
+	if (state != GETMEDIA_DONE) {
+		/* nothing half done stays behind */
+		for (i = 0; i < n; i++)
+			remove(tracks[i].path);
+		remove(tmp);
+		snprintf(tmp, sizeof(tmp), "%s/bitrate", dir);
+		remove(tmp);
+		rmdir(dir);
+		rmdir(top);
+		if (state == GETMEDIA_IDLE)
+			state = GETMEDIA_ERR_CANCEL;
+	}
+	if (root)
+		setresuid(ruid, euid, suid);
+	free(tracks);
+	pthread_mutex_lock(&s_imLock);
+	s_imState = state;
+	s_imRunning = 0;
+	pthread_mutex_unlock(&s_imLock);
+	return 0;
+}
+
+int bnDlnaImportStart(const char *album)
+{
+	pthread_t th;
+	pthread_attr_t attr;
+	int ret = -1;
+	int i;
+
+	pthread_mutex_lock(&s_imLock);
+	if (!s_imRunning) {
+		free(s_im);
+		s_im = 0;
+		s_imCount = 0;
+		pthread_mutex_lock(&s_dlLock);
+		if (s_dlCount > 0)
+			s_im = (DlnaEntry *)malloc(s_dlCount * sizeof(DlnaEntry));
+		for (i = 0; s_im != 0 && i < s_dlCount; i++)
+			if (s_dl[i].kind == GETMEDIA_MUSIC)
+				s_im[s_imCount++] = s_dl[i];
+		pthread_mutex_unlock(&s_dlLock);
+		/* in the order of the track numbers, when every file has one */
+		for (i = 0; i < s_imCount && s_im[i].trackno > 0; i++)
+			;
+		if (i == s_imCount) {
+			int j;
+
+			for (i = 1; i < s_imCount; i++)
+				for (j = i; j > 0 && s_im[j - 1].trackno > s_im[j].trackno; j--) {
+					DlnaEntry t = s_im[j];
+
+					s_im[j] = s_im[j - 1];
+					s_im[j - 1] = t;
+				}
+		}
+		snprintf(s_imAlbum, sizeof(s_imAlbum), "%s", album[0] ? album : "Unknown title");
+		s_imDone = 0;
+		s_imCancel = 0;
+		if (s_imCount > 0) {
+			s_imState = GETMEDIA_BUSY;
+			pthread_attr_init(&attr);
+			pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+			if (pthread_create(&th, &attr, im_thread, 0) == 0) {
+				s_imRunning = 1;
+				ret = 0;
+			} else {
+				s_imState = GETMEDIA_ERR_NETWORK;
+			}
+			pthread_attr_destroy(&attr);
+		} else {
+			s_imState = GETMEDIA_ERR_EMPTY;
+		}
+	}
+	pthread_mutex_unlock(&s_imLock);
+	return ret;
+}
+
+int bnDlnaImportState(int *done, int *total)
+{
+	int state;
+
+	pthread_mutex_lock(&s_imLock);
+	state = s_imState;
+	if (done != 0)
+		*done = s_imDone;
+	if (total != 0)
+		*total = s_imCount;
+	pthread_mutex_unlock(&s_imLock);
+	return state;
+}
+
+void bnDlnaImportCancel(void)
+{
+	pthread_mutex_lock(&s_imLock);
+	s_imCancel = 1;
+	pthread_mutex_unlock(&s_imLock);
 }

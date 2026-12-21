@@ -889,6 +889,51 @@ dlna_read(defocus, id[])
     return dlnaState();
 }
 
+/* Imports the music of the folder read last as the album album of the Music channel, showing the progress. */
+run_dlna_import(defocus, album[])
+{
+    if (dlnaImportStart(album) < 0)
+    {
+        media_message("Cannot start the import.");
+        return;
+    }
+    new wait = create_wait_label(defocus, "Importing the album...");
+    new shown = -1;
+    new done;
+    new total;
+    while (dlnaImportState(done, total) == GETMEDIA_BUSY)
+    {
+        if (done != shown)
+        {
+            new text[96];
+            shown = done;
+            sprintf(text, "Importing the album... %d of %d songs", done, total);
+            SetOptionS(wait, TAG("UTF8"), text);
+        }
+        sleep;
+    }
+    Destroy(wait);
+    new state = dlnaImportState(done, total);
+    if (state == GETMEDIA_DONE)
+    {
+        new msg[256];
+        sprintf(msg, "The album \"%s\" was added to the Music Channel.", album);
+        media_message(msg);
+    }
+    else if (state == GETMEDIA_ERR_FORMAT)
+    {
+        media_message("No song of this folder could be imported.\n\nOnly FLAC files can be imported for now.");
+    }
+    else if (state == GETMEDIA_ERR_DISK)
+    {
+        media_message("Cannot save the album.\n\nThe hard disk may be full.");
+    }
+    else
+    {
+        media_message("The album could not be imported.\n\nCheck the network and the media server.");
+    }
+}
+
 /* Browses the media server; returns 1 with g_media_args set for the file to download, 0 for cross at the top. */
 run_dlna_browse(defocus, focus)
 {
@@ -933,6 +978,26 @@ run_dlna_browse(defocus, focus)
         new shown;
         new next = -1;
         new prev = -1;
+        /* the first row of a folder with music: import it all as an album */
+        new imp;
+        if (page == 0)
+        {
+            new music;
+            for (new i = 0; i < count; i++)
+            {
+                if (dlnaKind(i) == GETMEDIA_MUSIC)
+                {
+                    music++;
+                }
+            }
+            if (music > 0)
+            {
+                new arg[64];
+                imp = 1;
+                sprintf(arg, "btn0=Import this album (%d songs);", music);
+                append_string(g_list_args, arg, 1024);
+            }
+        }
         for (new i = first; i < count && shown < 8; i++, shown++)
         {
             new title[96];
@@ -940,29 +1005,29 @@ run_dlna_browse(defocus, focus)
             dlnaGet(i, GETMEDIA_TITLE, title, 96);
             if (dlnaKind(i) == DLNA_FOLDER || dlnaKind(i) == DLNA_SERVER)
             {
-                sprintf(arg, "btn%d=[%s];", shown, title);
+                sprintf(arg, "btn%d=[%s];", shown + imp, title);
             }
             else
             {
-                sprintf(arg, "btn%d=%s;", shown, title);
+                sprintf(arg, "btn%d=%s;", shown + imp, title);
             }
             append_string(g_list_args, arg, 1024);
         }
         if (first + shown < count)
         {
             new arg[32];
-            next = shown;
+            next = shown + imp;
             sprintf(arg, "btn%d=Next page >;", next);
             append_string(g_list_args, arg, 1024);
         }
         if (page > 0)
         {
             new arg[32];
-            prev = next >= 0 ? next + 1 : shown;
+            prev = next >= 0 ? next + 1 : shown + imp;
             sprintf(arg, "btn%d=< Previous page;", prev);
             append_string(g_list_args, arg, 1024);
         }
-        new items = shown;
+        new items = shown + imp;
         if (next >= 0)
         {
             items++;
@@ -983,6 +1048,11 @@ run_dlna_browse(defocus, focus)
             reload = 1;
             continue;
         }
+        if (imp && a == 0)
+        {
+            run_dlna_import(defocus, g_dl_titles[depth]);
+            continue;
+        }
         if (a == next)
         {
             page++;
@@ -993,6 +1063,7 @@ run_dlna_browse(defocus, focus)
             page--;
             continue;
         }
+        a -= imp;
         new kind = dlnaKind(first + a);
         if (kind == DLNA_FOLDER || kind == DLNA_SERVER)
         {

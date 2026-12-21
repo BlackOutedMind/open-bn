@@ -24,6 +24,19 @@ server=http://192.168.1.140:8200/rootDesc.xml
 ```
 
 The kind of a file comes from its `upnp:class` (audio, video, image); other files can't be downloaded.
+
+### Importing an album
+
+A folder with music starts with **Import this album (N songs)**. bn downloads each FLAC file of the folder
+(in track-number order), decodes it to 44.1 kHz 16-bit stereo (`src/app/bnflac.c`, dr_flac), and stores the
+album exactly like a CD rip: `/opt2/MusicCh/contents/<8 hex>/<yyyymmddhhmmss>/trackNN.pcm` (padded to whole
+CD sectors), a copy of a ripped album's `bitrate` file, the server's album art as `../cover.jpg`, and the
+rows of `music.db` (`src/app/bnmusicdb.c`: one row per track with format 0, then the album row with format
+-1 and the next `album_no`). The album is named after the folder, the artist comes from `upnp:artist` (or
+`dc:creator`). Files that aren't FLAC (mp3 and others) are skipped for now. If anything fails, nothing of the
+import is kept; `/tmp/cdinfo.log` has a `getmedia: import:` line per song.
+
+Opening Media server also writes the layout of `music.db` and a few of its rows to `/tmp/musicdb.txt`.
 At most 200 entries of a folder are read. `/tmp/cdinfo.log` gets `getmedia:` lines with the server's
 ContentDirectory URL, the folder id and the number of entries.
 

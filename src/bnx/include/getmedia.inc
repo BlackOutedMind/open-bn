@@ -44,3 +44,14 @@ native dlnaCount();
 native dlnaKind(index);
 /* GETMEDIA_TITLE, or GETMEDIA_URL (folder id or file url), packed; returns its length, or -1. */
 native dlnaGet(index, field, value[], maxlength);
+
+/* dlnaImportState, besides the GETMEDIA_* states */
+const GETMEDIA_ERR_FORMAT = -4; /* no FLAC file in the folder */
+const GETMEDIA_ERR_DISK = -5; /* the album could not be written */
+const GETMEDIA_ERR_CANCEL = -6;
+/* Imports the music files (FLAC) of the folder read last as album of the Music channel, like a CD rip; returns 0, or
+   -1. */
+native dlnaImportStart(album[]);
+/* GETMEDIA_* of the import; done = files handled, total = music files of the folder. */
+native dlnaImportState(&done, &total);
+native dlnaImportCancel();

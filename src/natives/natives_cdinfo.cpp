@@ -5,6 +5,7 @@
 
 #include "../../ref/small-fmt6/amx.h"
 #include "natives/smallext.h"
+#include <string.h>
 #include "app/bncdinfo.h"
 
 /* cdinfoLookup(): starts looking up the disc in the drive; returns 0, or -1. */
@@ -216,6 +217,54 @@ static cell AMX_NATIVE_CALL n_dlnaGet(AMX *amx, cell *params)
 	return len;
 }
 
+/* dlnaImportStart(album): imports the music files of the folder read last as an album of the Music channel; returns 0,
+   or -1. */
+static cell AMX_NATIVE_CALL n_dlnaImportStart(AMX *amx, cell *params)
+{
+	char album[96];
+	cell *cptr;
+	int len;
+
+	if (amx_GetAddr(amx, params[1], &cptr) != AMX_ERR_NONE)
+		return -1;
+	amx_StrLen(cptr, &len);
+	if (len >= (int)sizeof(album))
+		len = sizeof(album) - 1;
+	{
+		char full[512];
+
+		if (len >= (int)sizeof(full))
+			return -1;
+		amx_GetString(full, cptr);
+		memcpy(album, full, len);
+		album[len] = 0;
+	}
+	return bnDlnaImportStart(album);
+}
+
+/* dlnaImportState(&done, &total): GETMEDIA_* of the import, with the files handled and the music files of the
+   folder. */
+static cell AMX_NATIVE_CALL n_dlnaImportState(AMX *amx, cell *params)
+{
+	int done;
+	int total;
+	int state = bnDlnaImportState(&done, &total);
+	cell *cptr;
+
+	if (amx_GetAddr(amx, params[1], &cptr) == AMX_ERR_NONE)
+		*cptr = done;
+	if (amx_GetAddr(amx, params[2], &cptr) == AMX_ERR_NONE)
+		*cptr = total;
+	return state;
+}
+
+/* dlnaImportCancel(): stops the import; nothing of it is kept. */
+static cell AMX_NATIVE_CALL n_dlnaImportCancel(AMX *amx, cell *params)
+{
+	bnDlnaImportCancel();
+	return 0;
+}
+
 AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "cdinfoLookup", n_cdinfoLookup },
 	{ "cdinfoState", n_cdinfoState },
@@ -232,5 +281,8 @@ AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "dlnaCount", n_dlnaCount },
 	{ "dlnaKind", n_dlnaKind },
 	{ "dlnaGet", n_dlnaGet },
+	{ "dlnaImportStart", n_dlnaImportStart },
+	{ "dlnaImportState", n_dlnaImportState },
+	{ "dlnaImportCancel", n_dlnaImportCancel },
 	{ 0, 0 },
 };

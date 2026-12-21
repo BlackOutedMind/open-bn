@@ -119,6 +119,46 @@ static cell AMX_NATIVE_CALL n_cdinfoAlbumValue(AMX *amx, cell *params)
 	return len;
 }
 
+/* getmediaStart(): starts fetching the Get Media list; returns 0, or -1. */
+static cell AMX_NATIVE_CALL n_getmediaStart(AMX *amx, cell *params)
+{
+	return bnGetMediaStart();
+}
+
+/* getmediaState(): GETMEDIA_* of the last fetch. */
+static cell AMX_NATIVE_CALL n_getmediaState(AMX *amx, cell *params)
+{
+	return bnGetMediaState();
+}
+
+/* getmediaCount(type): the items of type in the list. */
+static cell AMX_NATIVE_CALL n_getmediaCount(AMX *amx, cell *params)
+{
+	return bnGetMediaCount(params[1]);
+}
+
+/* getmediaGet(type, index, field, value[], maxlength): a field of an item, packed; returns its length, or -1. */
+static cell AMX_NATIVE_CALL n_getmediaGet(AMX *amx, cell *params)
+{
+	char value[256];
+	cell *cptr;
+	int max = params[5] * 4;
+	int len;
+
+	if (max > (int)sizeof(value))
+		max = sizeof(value);
+	len = bnGetMediaGet(params[1], params[2], params[3], value, max);
+	if (len < 0)
+		return -1;
+	if (!amx_addr_ok(amx, params[4], params[4] + len)) {
+		amx_RaiseError(amx, AMX_ERR_MEMACCESS);
+		return 0;
+	}
+	amx_GetAddr(amx, params[4], &cptr);
+	amx_SetString(cptr, value, 1);
+	return len;
+}
+
 AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "cdinfoLookup", n_cdinfoLookup },
 	{ "cdinfoState", n_cdinfoState },
@@ -126,5 +166,9 @@ AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "cdinfoSaveCover", n_cdinfoSaveCover },
 	{ "cdinfoAlbumCover", n_cdinfoAlbumCover },
 	{ "cdinfoAlbumValue", n_cdinfoAlbumValue },
+	{ "getmediaStart", n_getmediaStart },
+	{ "getmediaState", n_getmediaState },
+	{ "getmediaCount", n_getmediaCount },
+	{ "getmediaGet", n_getmediaGet },
 	{ 0, 0 },
 };

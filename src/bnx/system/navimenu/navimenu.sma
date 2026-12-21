@@ -17,6 +17,8 @@
 
 #include "imgsync.inc"
 
+#include "getmedia.inc"
+
 /* Returns whether str is a packed string. */
 is_packed(str[])
 {
@@ -160,9 +162,15 @@ get_last_shortcut()
     return shortcutNum(0) + 1;
 }
 
-get_about_item()
+/* open-bn: Get Media, before about */
+get_media_item()
 {
     return shortcutNum(0) + 1 + 1;
+}
+
+get_about_item()
+{
+    return shortcutNum(0) + 1 + 1 + 1;
 }
 
 /* Fades the menu out and destroys the focus and the list. */
@@ -314,6 +322,24 @@ main()
                             fade_in_menu(list, earth, title);
                             wait_ms(300);
                         }
+                        else if (a == get_media_item())
+                        {
+                            fade_out_menu(list, earth, title);
+                            SendMessage(active, TAG("FOCS"), TAG("FOUT"), 0, 0, 0);
+                            if (run_get_media(defocus, focus))
+                            {
+                                SetSystemParam(SYS_PADHELP, 0);
+                                close_menu(focus, list, defocus, earth, title);
+                                start_download();
+                                Destroy(Scene(0));
+                                return;
+                            }
+                            SetSystemParam(SYS_PADHELP, 0);
+                            active = list;
+                            SendMessage(active, TAG("FOCS"), TAG("FRST"), 0, 0, 0);
+                            fade_in_menu(list, earth, title);
+                            wait_ms(300);
+                        }
                         else if (a == get_about_item())
                         {
                             SetSystemParam(SYS_PADHELP, 0);
@@ -426,6 +452,12 @@ create_menu_list(defocus, focus)
             shortcutGet(0, sc, 0, label, 64);
             sprintf(arg, "btn%d=%s;sc%d;", i, label, i);
             append_string(args, arg, 512);
+        }
+        {
+            new arg[64];
+            sprintf(arg, "btn%d=Get Media;", i);
+            append_string(args, arg, 512);
+            i++;
         }
         {
             new arg[64];
@@ -611,4 +643,229 @@ is_common_bg()
     new bg_name[4] = "SCEI:CommonBG";
     new name[256];
     return wndGetName(WND_BG, name, 256) && 0 == strcmp(name, bg_name);
+}
+
+/*
+ * open-bn: Get Media. g_media_args holds the arguments of the download page (system/download.xml) for the item
+ * chosen: "cref=<url>;title=<title>;album=<album>".
+ */
+new g_media_args[700];
+
+/* Shows a list of the count labels of args (btn<n>=...) in the place of the menu and returns the item chosen with
+   circle, or -1 for cross or select. */
+choose_media(defocus, focus, args[], count, cursor)
+{
+    new list = CreateNull(defocus);
+    {
+        new more[64];
+        sprintf(more, "interval=%f;fontsize=15;visible=10;", float(30));
+        append_string(args, more, 1024);
+    }
+    SetPos(list, 130.0, -60.0 - (count - 4) * 30 / 2.0, 0.0, 0);
+    SetOptionI(list, TAG("ZSRT"), ZSORT_OVERLAY);
+    AttachScript(list, _, "list", args);
+    SetPubVar(list, "manager", Self());
+    SetPubVar(list, "focus", focus);
+    SetPubVar(list, "padhelp", PADHELP_CROSS);
+    SetPubVar(list, "cursor", cursor);
+    SendMessage(list, TAG("FADE"), 1.0, float(300), 0, 0);
+    SendMessage(list, TAG("FOCS"), TAG("FRST"), 0, 0, 0);
+    new chosen = -2;
+    while (chosen == -2)
+    {
+        new msg;
+        new a;
+        new b;
+        new c;
+        while (chosen == -2 && RecvMessage(msg, a, b, c))
+        {
+            if (msg == TAG("FOCS"))
+            {
+                SendMessage(list, TAG("FOCS"), TAG("RTRN"), 0, 0, 0);
+            }
+            else if (msg == TAG("CHNG"))
+            {
+                SendMessage(list, TAG("CHNG"), 0, 0, 0, 0);
+            }
+            else if (msg == TAG("PUSH"))
+            {
+                if (b == TAG("RRGT"))
+                {
+                    chosen = a;
+                }
+                else if (b == TAG("RDWN") || b == TAG("SLCT"))
+                {
+                    sndSePlay(SE_CANCEL);
+                    chosen = -1;
+                }
+                else
+                {
+                    SendMessage(list, TAG("PUSH"), 0, 0, 0, 0);
+                }
+            }
+        }
+        sleep;
+    }
+    SendMessage(list, TAG("FOCS"), TAG("FOUT"), 0, 0, 0);
+    SendMessage(list, TAG("FADE"), 0, float(200), 0, 0);
+    wait_ms(200);
+    Destroy(list);
+    return chosen;
+}
+
+/* A message with an OK button. */
+media_message(msg[])
+{
+    show_msgbox(0, msg, "", "", 0);
+}
+
+/* The items of a type, 8 a page, with "Next page" and "Previous page"; returns 1 with g_media_args set for the
+   item chosen, 0 for cross. */
+choose_media_item(defocus, focus, type)
+{
+    new count = getmediaCount(type);
+    new page;
+    for (; ; )
+    {
+        new args[1024];
+        new first = page * 8;
+        new shown;
+        new next = -1;
+        new prev = -1;
+        for (new i = first; i < count && shown < 8; i++, shown++)
+        {
+            new title[96];
+            new arg[128];
+            getmediaGet(type, i, GETMEDIA_TITLE, title, 96);
+            sprintf(arg, "btn%d=%s;", shown, title);
+            append_string(args, arg, 1024);
+        }
+        if (first + shown < count)
+        {
+            new arg[32];
+            next = shown;
+            sprintf(arg, "btn%d=Next page >;", next);
+            append_string(args, arg, 1024);
+        }
+        if (page > 0)
+        {
+            new arg[32];
+            prev = next >= 0 ? next + 1 : shown;
+            sprintf(arg, "btn%d=< Previous page;", prev);
+            append_string(args, arg, 1024);
+        }
+        new items = shown;
+        if (next >= 0)
+        {
+            items++;
+        }
+        if (prev >= 0)
+        {
+            items++;
+        }
+        new a = choose_media(defocus, focus, args, items, 0);
+        if (a < 0)
+        {
+            return 0;
+        }
+        if (a == next)
+        {
+            page++;
+            continue;
+        }
+        if (a == prev)
+        {
+            page--;
+            continue;
+        }
+        {
+            new url[256];
+            new title[96];
+            new album[64];
+            getmediaGet(type, first + a, GETMEDIA_URL, url, 256);
+            getmediaGet(type, first + a, GETMEDIA_TITLE, title, 96);
+            if (getmediaGet(type, first + a, GETMEDIA_ALBUM, album, 64) <= 0)
+            {
+                album[0] = 0;
+            }
+            sprintf(g_media_args, "cref=%s;title=%s;album=%s", url, title, album);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Get Media: fetches the list, then Music / Movies / Photos and their items; returns 1 with g_media_args set for
+   the item to download, 0 when the menu comes back. */
+run_get_media(defocus, focus)
+{
+    sndSePlay(SE_OPEN);
+    getmediaStart();
+    {
+        new wait = CreateLabel(defocus);
+        SetPos(wait, 130.0, -15.0, 0.0, 0);
+        SetColor(wait, 0.7843, 0.7843, 0.7843, 1.0);
+        SetOptionI(wait, TAG("ZSRT"), ZSORT_OVERLAY);
+        SetOptionS(wait, TAG("UTF8"), "Loading the list...");
+        SetOptionI(wait, TAG("FSIZ"), 15);
+        SetOptionI(wait, TAG("HALN"), ALIGN_CENTER);
+        SetOptionI(wait, TAG("VALN"), ALIGN_CENTER);
+        while (getmediaState() == GETMEDIA_BUSY)
+        {
+            sleep;
+        }
+        Destroy(wait);
+    }
+    new state = getmediaState();
+    if (state == GETMEDIA_ERR_NOCONF)
+    {
+        media_message("Get Media has no list yet.\n\nPut the URL of your list on the first line of /opt0/bn/sysconf/getmedia.");
+        return 0;
+    }
+    if (state == GETMEDIA_ERR_EMPTY)
+    {
+        media_message("The Get Media list has no items.");
+        return 0;
+    }
+    if (state != GETMEDIA_DONE)
+    {
+        media_message("Cannot load the Get Media list.\n\nCheck the network and the URL in /opt0/bn/sysconf/getmedia.");
+        return 0;
+    }
+    new cursor;
+    for (; ; )
+    {
+        new args[1024];
+        sprintf(args, "btn0=Music (%d);btn1=Movies (%d);btn2=Photos (%d);", getmediaCount(GETMEDIA_MUSIC),
+            getmediaCount(GETMEDIA_MOVIE), getmediaCount(GETMEDIA_PHOTO));
+        new a = choose_media(defocus, focus, args, 3, cursor);
+        if (a < 0)
+        {
+            return 0;
+        }
+        cursor = a;
+        if (getmediaCount(a) <= 0)
+        {
+            media_message("Nothing of this kind in the list.");
+            continue;
+        }
+        if (choose_media_item(defocus, focus, a))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Opens the download page of bn for the item of g_media_args. */
+start_download()
+{
+    hisClear();
+    SystemCommand(SYSCMD_FADEOUT_MAIN);
+    if (!is_common_bg())
+    {
+        SystemCommand(SYSCMD_FADEOUT_BG);
+    }
+    xmlLoadStart("file:/opt0/bn/script/system/download.xml", _, g_media_args, XMLLOAD_MAIN);
+    wait_xml_load();
 }

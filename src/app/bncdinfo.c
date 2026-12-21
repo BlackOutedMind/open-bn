@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -1617,4 +1618,240 @@ int bnCdInfoSaveCover(const char *dir)
 		setresuid(ruid, euid, suid);
 	cdinfo_log(ret == 0 ? "cdinfo: cover copied to %s" : "cdinfo: cannot copy the cover to %s", dst, 0);
 	return ret;
+}
+
+/*
+ * open-bn: Get Media (the navigation menu): the list of the music, movies and photos offered by a server of the
+ * user. GETMEDIA_CONF holds its URL on the first line; the list is text, one item a line, "type|title|url" or
+ * "type|title|url|album" (type music, movie or photo; '#' starts a comment). The script hands an item to the
+ * download page of bn (system/download.xml), which puts it in an album of its channel.
+ */
+#define GETMEDIA_CONF "/opt0/bn/sysconf/getmedia"
+#define GETMEDIA_FILE "/tmp/getmedia.txt"
+#define GETMEDIA_MAX 300
+#define GETMEDIA_TEXT_MAX (96 * 1024)
+
+typedef struct {
+	int type; /* GETMEDIA_MUSIC, GETMEDIA_MOVIE, GETMEDIA_PHOTO */
+	char title[96];
+	char url[256];
+	char album[64];
+} GmItem;
+
+static pthread_mutex_t s_gmLock = PTHREAD_MUTEX_INITIALIZER;
+static GmItem *s_gm;
+static int s_gmCount;
+static int s_gmState = GETMEDIA_IDLE;
+static int s_gmRunning;
+
+/* The type of a list line, or -1. */
+static int gm_type(const char *s)
+{
+	if (strncasecmp(s, "mu", 2) == 0 || strncasecmp(s, "au", 2) == 0)
+		return GETMEDIA_MUSIC;
+	if (strncasecmp(s, "mo", 2) == 0 || strncasecmp(s, "vi", 2) == 0)
+		return GETMEDIA_MOVIE;
+	if (strncasecmp(s, "ph", 2) == 0 || strncasecmp(s, "pi", 2) == 0 || strncasecmp(s, "im", 2) == 0)
+		return GETMEDIA_PHOTO;
+	return -1;
+}
+
+/* Copies the field of line that ends at '|' or at its end into dst, without the blanks around it; returns the
+   start of the next field, or 0 at the end of the line. */
+static char *gm_field(char *line, char *dst, int max)
+{
+	char *end = strchr(line, '|');
+	char *next = end != 0 ? end + 1 : 0;
+	int n;
+
+	if (end == 0)
+		end = line + strlen(line);
+	while (line < end && (*line == ' ' || *line == '\t'))
+		line++;
+	while (end > line && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+		end--;
+	n = end - line;
+	if (n >= max)
+		n = max - 1;
+	memcpy(dst, line, n);
+	dst[n] = 0;
+	return next;
+}
+
+/* Parses the list text into items; returns their number. */
+static int gm_parse(char *text, GmItem *items, int max)
+{
+	char *line;
+	char *next;
+	int count = 0;
+
+	for (line = text; line != 0 && count < max; line = next) {
+		char type[16];
+		char *p;
+		GmItem *it = &items[count];
+
+		next = strchr(line, '\n');
+		if (next != 0)
+			*next++ = 0;
+		while (*line == ' ' || *line == '\t')
+			line++;
+		if (*line == '#' || *line == 0 || *line == '\r')
+			continue;
+		p = gm_field(line, type, sizeof(type));
+		it->type = gm_type(type);
+		if (it->type < 0 || p == 0)
+			continue;
+		p = gm_field(p, it->title, sizeof(it->title));
+		if (p == 0)
+			continue;
+		p = gm_field(p, it->url, sizeof(it->url));
+		it->album[0] = 0;
+		if (p != 0)
+			gm_field(p, it->album, sizeof(it->album));
+		/* the download page takes its arguments as "name=value;": no ';' in them */
+		if (strchr(it->url, ';') != 0
+		    || (strncmp(it->url, "http://", 7) != 0 && strncmp(it->url, "https://", 8)))
+			continue;
+		for (p = it->title; *p; p++)
+			if (*p == ';')
+				*p = ',';
+		for (p = it->album; *p; p++)
+			if (*p == ';')
+				*p = ',';
+		if (it->title[0] == 0)
+			continue;
+		count++;
+	}
+	return count;
+}
+
+static void *gm_thread(void *arg)
+{
+	char url[512];
+	char *text = (char *)malloc(GETMEDIA_TEXT_MAX);
+	GmItem *items = (GmItem *)malloc(GETMEDIA_MAX * sizeof(GmItem));
+	int state = GETMEDIA_ERR_NETWORK;
+	int count = 0;
+	uid_t ruid;
+	uid_t euid;
+	uid_t suid;
+	int root;
+	FILE *f;
+
+	root = getresuid(&ruid, &euid, &suid) == 0 && euid != 0 && setresuid(ruid, 0, suid) == 0;
+	url[0] = 0;
+	f = fopen(GETMEDIA_CONF, "r");
+	if (f != 0) {
+		if (fgets(url, sizeof(url), f) == 0)
+			url[0] = 0;
+		fclose(f);
+	}
+	url[strcspn(url, "\r\n \t")] = 0;
+	if (url[0] == 0) {
+		state = GETMEDIA_ERR_NOCONF;
+	} else if (text != 0 && items != 0 && http_fetch_file(url, GETMEDIA_FILE) > 0) {
+		int fd = open(GETMEDIA_FILE, O_RDONLY);
+		int len = 0;
+		int n;
+
+		if (fd >= 0) {
+			while (
+			    len < GETMEDIA_TEXT_MAX - 1 && (n = read(fd, text + len, GETMEDIA_TEXT_MAX - 1 - len)) > 0)
+				len += n;
+			close(fd);
+		}
+		text[len] = 0;
+		count = gm_parse(text, items, GETMEDIA_MAX);
+		state = count > 0 ? GETMEDIA_DONE : GETMEDIA_ERR_EMPTY;
+		cdinfo_log("getmedia: %s", url, 0);
+		cdinfo_log("getmedia: %s%d items", "", count);
+	} else {
+		cdinfo_log("getmedia: cannot fetch %s", url, 0);
+	}
+	if (root)
+		setresuid(ruid, euid, suid);
+	free(text);
+	pthread_mutex_lock(&s_gmLock);
+	free(s_gm);
+	s_gm = state == GETMEDIA_DONE ? items : 0;
+	s_gmCount = state == GETMEDIA_DONE ? count : 0;
+	if (state != GETMEDIA_DONE)
+		free(items);
+	s_gmState = state;
+	s_gmRunning = 0;
+	pthread_mutex_unlock(&s_gmLock);
+	return 0;
+}
+
+/* Starts fetching the list in the background; returns 0, or -1. */
+int bnGetMediaStart(void)
+{
+	pthread_t th;
+	pthread_attr_t attr;
+	int ret = 0;
+
+	pthread_mutex_lock(&s_gmLock);
+	if (!s_gmRunning) {
+		s_gmState = GETMEDIA_BUSY;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&th, &attr, gm_thread, 0) == 0) {
+			s_gmRunning = 1;
+		} else {
+			s_gmState = GETMEDIA_ERR_NETWORK;
+			ret = -1;
+		}
+		pthread_attr_destroy(&attr);
+	}
+	pthread_mutex_unlock(&s_gmLock);
+	return ret;
+}
+
+int bnGetMediaState(void)
+{
+	int state;
+
+	pthread_mutex_lock(&s_gmLock);
+	state = s_gmState;
+	pthread_mutex_unlock(&s_gmLock);
+	return state;
+}
+
+/* The number of items of type in the list. */
+int bnGetMediaCount(int type)
+{
+	int n = 0;
+	int i;
+
+	pthread_mutex_lock(&s_gmLock);
+	for (i = 0; i < s_gmCount; i++)
+		n += s_gm[i].type == type;
+	pthread_mutex_unlock(&s_gmLock);
+	return n;
+}
+
+/* Copies field (GETMEDIA_TITLE, GETMEDIA_URL, GETMEDIA_ALBUM) of item index of type into value; returns its length,
+   or -1. */
+int bnGetMediaGet(int type, int index, int field, char *value, int max)
+{
+	int len = -1;
+	int i;
+
+	if (max <= 0)
+		return -1;
+	pthread_mutex_lock(&s_gmLock);
+	for (i = 0; i < s_gmCount; i++) {
+		if (s_gm[i].type != type)
+			continue;
+		if (index-- > 0)
+			continue;
+		snprintf(value, max, "%s",
+		    field == GETMEDIA_TITLE     ? s_gm[i].title
+		        : field == GETMEDIA_URL ? s_gm[i].url
+		                                : s_gm[i].album);
+		len = strlen(value);
+		break;
+	}
+	pthread_mutex_unlock(&s_gmLock);
+	return len;
 }

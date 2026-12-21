@@ -23,6 +23,22 @@
 #define CDINFO_DISCID 5
 #define CDINFO_COVER 6 /* "file:/opt0/bn/cddb/<disc id>.jpg", when the front cover was found */
 
+/* bnGetMediaState */
+#define GETMEDIA_IDLE 0
+#define GETMEDIA_BUSY 1
+#define GETMEDIA_DONE 2
+#define GETMEDIA_ERR_NETWORK -1 /* the list cannot be fetched */
+#define GETMEDIA_ERR_NOCONF -2  /* no URL in /opt0/bn/sysconf/getmedia */
+#define GETMEDIA_ERR_EMPTY -3   /* the list has no item */
+/* the types of the items */
+#define GETMEDIA_MUSIC 0
+#define GETMEDIA_MOVIE 1
+#define GETMEDIA_PHOTO 2
+/* the fields of bnGetMediaGet */
+#define GETMEDIA_TITLE 0
+#define GETMEDIA_URL 1
+#define GETMEDIA_ALBUM 2
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,6 +49,10 @@ int bnCdInfoGet(int field, int index, char *value, int max);
 int bnCdInfoSaveCover(const char *dir);
 int bnCdInfoAlbumCover(const char *url, char *value, int max);
 int bnCdInfoAlbumValue(const char *url, int field, char *value, int max);
+int bnGetMediaStart(void);
+int bnGetMediaState(void);
+int bnGetMediaCount(int type);
+int bnGetMediaGet(int type, int index, int field, char *value, int max);
 
 #ifdef __cplusplus
 }

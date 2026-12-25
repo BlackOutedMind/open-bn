@@ -7,7 +7,7 @@
 #include <core>
 #include <bn>
 
-#pragma dynamic 1280
+#pragma dynamic 4096 /* open-bn: Get Media (Sony: 1280) */
 
 #include "wait.inc"
 
@@ -16,6 +16,8 @@
 #include <float>
 
 #include "imgsync.inc"
+
+#include "getmedia.inc"
 
 /* Returns whether str is a packed string. */
 is_packed(str[])
@@ -160,9 +162,15 @@ get_last_shortcut()
     return shortcutNum(0) + 1;
 }
 
-get_about_item()
+/* open-bn: Get Media, before about */
+get_media_item()
 {
     return shortcutNum(0) + 1 + 1;
+}
+
+get_about_item()
+{
+    return shortcutNum(0) + 1 + 1 + 1;
 }
 
 /* Fades the menu out and destroys the focus and the list. */
@@ -314,6 +322,24 @@ main()
                             fade_in_menu(list, earth, title);
                             wait_ms(300);
                         }
+                        else if (a == get_media_item())
+                        {
+                            fade_out_menu(list, earth, title);
+                            SendMessage(active, TAG("FOCS"), TAG("FOUT"), 0, 0, 0);
+                            if (run_get_media(defocus, focus))
+                            {
+                                SetSystemParam(SYS_PADHELP, 0);
+                                close_menu(focus, list, defocus, earth, title);
+                                start_download();
+                                Destroy(Scene(0));
+                                return;
+                            }
+                            SetSystemParam(SYS_PADHELP, 0);
+                            active = list;
+                            SendMessage(active, TAG("FOCS"), TAG("FRST"), 0, 0, 0);
+                            fade_in_menu(list, earth, title);
+                            wait_ms(300);
+                        }
                         else if (a == get_about_item())
                         {
                             SetSystemParam(SYS_PADHELP, 0);
@@ -426,6 +452,12 @@ create_menu_list(defocus, focus)
             shortcutGet(0, sc, 0, label, 64);
             sprintf(arg, "btn%d=%s;sc%d;", i, label, i);
             append_string(args, arg, 512);
+        }
+        {
+            new arg[64];
+            sprintf(arg, "btn%d=Get Media;", i);
+            append_string(args, arg, 512);
+            i++;
         }
         {
             new arg[64];
@@ -611,4 +643,501 @@ is_common_bg()
     new bg_name[4] = "SCEI:CommonBG";
     new name[256];
     return wndGetName(WND_BG, name, 256) && 0 == strcmp(name, bg_name);
+}
+
+/*
+ * open-bn: Get Media. g_media_args holds the arguments of the download page (system/download.xml) for the item
+ * chosen: "cref=<url>;title=<title>;album=<album>".
+ */
+new g_media_args[700];
+/* The labels of the list shown by choose_media (a global: the stack of this script is small). */
+new g_list_args[1024];
+
+/* Shows a list of the count labels of args (btn<n>=...) in the place of the menu and returns the item chosen with
+   circle, or -1 for cross or select. */
+choose_media(defocus, focus, args[], count, cursor)
+{
+    new list = CreateNull(defocus);
+    {
+        new more[64];
+        sprintf(more, "interval=%f;fontsize=15;visible=10;", float(30));
+        append_string(args, more, 1024);
+    }
+    SetPos(list, 130.0, -60.0 - (count - 4) * 30 / 2.0, 0.0, 0);
+    SetOptionI(list, TAG("ZSRT"), ZSORT_OVERLAY);
+    AttachScript(list, _, "list", args);
+    SetPubVar(list, "manager", Self());
+    SetPubVar(list, "focus", focus);
+    SetPubVar(list, "padhelp", PADHELP_CROSS);
+    SetPubVar(list, "cursor", cursor);
+    SendMessage(list, TAG("FADE"), 1.0, float(300), 0, 0);
+    SendMessage(list, TAG("FOCS"), TAG("FRST"), 0, 0, 0);
+    new chosen = -2;
+    while (chosen == -2)
+    {
+        new msg;
+        new a;
+        new b;
+        new c;
+        while (chosen == -2 && RecvMessage(msg, a, b, c))
+        {
+            if (msg == TAG("FOCS"))
+            {
+                SendMessage(list, TAG("FOCS"), TAG("RTRN"), 0, 0, 0);
+            }
+            else if (msg == TAG("CHNG"))
+            {
+                SendMessage(list, TAG("CHNG"), 0, 0, 0, 0);
+            }
+            else if (msg == TAG("PUSH"))
+            {
+                if (b == TAG("RRGT"))
+                {
+                    chosen = a;
+                }
+                else if (b == TAG("RDWN") || b == TAG("SLCT"))
+                {
+                    sndSePlay(SE_CANCEL);
+                    chosen = -1;
+                }
+                else
+                {
+                    SendMessage(list, TAG("PUSH"), 0, 0, 0, 0);
+                }
+            }
+        }
+        sleep;
+    }
+    SendMessage(list, TAG("FOCS"), TAG("FOUT"), 0, 0, 0);
+    SendMessage(list, TAG("FADE"), 0, float(200), 0, 0);
+    wait_ms(200);
+    Destroy(list);
+    return chosen;
+}
+
+/* A message with an OK button. */
+media_message(msg[])
+{
+    show_msgbox(0, msg, "", "", 0);
+}
+
+/* The items of a type, 8 a page, with "Next page" and "Previous page"; returns 1 with g_media_args set for the
+   item chosen, 0 for cross. */
+choose_media_item(defocus, focus, type)
+{
+    new count = getmediaCount(type);
+    new page;
+    for (; ; )
+    {
+        g_list_args[0] = 0;
+        new first = page * 8;
+        new shown;
+        new next = -1;
+        new prev = -1;
+        for (new i = first; i < count && shown < 8; i++, shown++)
+        {
+            new title[96];
+            new arg[128];
+            getmediaGet(type, i, GETMEDIA_TITLE, title, 96);
+            sprintf(arg, "btn%d=%s;", shown, title);
+            append_string(g_list_args, arg, 1024);
+        }
+        if (first + shown < count)
+        {
+            new arg[32];
+            next = shown;
+            sprintf(arg, "btn%d=Next page >;", next);
+            append_string(g_list_args, arg, 1024);
+        }
+        if (page > 0)
+        {
+            new arg[32];
+            prev = next >= 0 ? next + 1 : shown;
+            sprintf(arg, "btn%d=< Previous page;", prev);
+            append_string(g_list_args, arg, 1024);
+        }
+        new items = shown;
+        if (next >= 0)
+        {
+            items++;
+        }
+        if (prev >= 0)
+        {
+            items++;
+        }
+        new a = choose_media(defocus, focus, g_list_args, items, 0);
+        if (a < 0)
+        {
+            return 0;
+        }
+        if (a == next)
+        {
+            page++;
+            continue;
+        }
+        if (a == prev)
+        {
+            page--;
+            continue;
+        }
+        {
+            new url[256];
+            new title[96];
+            new album[64];
+            getmediaGet(type, first + a, GETMEDIA_URL, url, 256);
+            getmediaGet(type, first + a, GETMEDIA_TITLE, title, 96);
+            if (getmediaGet(type, first + a, GETMEDIA_ALBUM, album, 64) <= 0)
+            {
+                album[0] = 0;
+            }
+            sprintf(g_media_args, "cref=%s;title=%s;album=%s", url, title, album);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* A "Loading..." label in the place of the menu. */
+create_wait_label(defocus, text[])
+{
+    new wait = CreateLabel(defocus);
+    SetPos(wait, 130.0, -15.0, 0.0, 0);
+    SetColor(wait, 0.7843, 0.7843, 0.7843, 1.0);
+    SetOptionI(wait, TAG("ZSRT"), ZSORT_OVERLAY);
+    SetOptionS(wait, TAG("UTF8"), text);
+    SetOptionI(wait, TAG("FSIZ"), 15);
+    SetOptionI(wait, TAG("HALN"), ALIGN_CENTER);
+    SetOptionI(wait, TAG("VALN"), ALIGN_CENTER);
+    return wait;
+}
+
+/* My list: fetches the list, then Music / Movies / Photos and their items; returns 1 with g_media_args set for
+   the item to download, 0 for cross. */
+run_media_list(defocus, focus)
+{
+    getmediaStart();
+    {
+        new wait = create_wait_label(defocus, "Loading the list...");
+        while (getmediaState() == GETMEDIA_BUSY)
+        {
+            sleep;
+        }
+        Destroy(wait);
+    }
+    new state = getmediaState();
+    if (state == GETMEDIA_ERR_NOCONF)
+    {
+        media_message("Get Media has no list yet.\n\nPut the URL of your list on a line of /opt0/bn/sysconf/getmedia.");
+        return 0;
+    }
+    if (state == GETMEDIA_ERR_EMPTY)
+    {
+        media_message("The Get Media list has no items.");
+        return 0;
+    }
+    if (state != GETMEDIA_DONE)
+    {
+        media_message("Cannot load the Get Media list.\n\nCheck the network and the URL in /opt0/bn/sysconf/getmedia.");
+        return 0;
+    }
+    new cursor;
+    for (; ; )
+    {
+        g_list_args[0] = 0;
+        sprintf(g_list_args, "btn0=Music (%d);btn1=Movies (%d);btn2=Photos (%d);", getmediaCount(GETMEDIA_MUSIC),
+            getmediaCount(GETMEDIA_MOVIE), getmediaCount(GETMEDIA_PHOTO));
+        new a = choose_media(defocus, focus, g_list_args, 3, cursor);
+        if (a < 0)
+        {
+            return 0;
+        }
+        cursor = a;
+        if (getmediaCount(a) <= 0)
+        {
+            media_message("Nothing of this kind in the list.");
+            continue;
+        }
+        if (choose_media_item(defocus, focus, a))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Media server: the folders of the DLNA server, one at a time. g_dl_ids holds the ids of the folders opened, from
+ * the top ("0"); g_dl_titles their names (the album of a file downloaded).
+ */
+const DL_DEPTH = 12;
+new g_dl_ids[DL_DEPTH][128];
+new g_dl_titles[DL_DEPTH][64];
+
+/* Reads folder id of the media server; returns the GETMEDIA_* state. */
+dlna_read(defocus, id[])
+{
+    if (dlnaBrowse(id) < 0)
+    {
+        return GETMEDIA_ERR_NETWORK;
+    }
+    new wait = create_wait_label(defocus, "Loading the media server...");
+    while (dlnaState() == GETMEDIA_BUSY)
+    {
+        sleep;
+    }
+    Destroy(wait);
+    return dlnaState();
+}
+
+/* Imports the music of the folder read last as the album album of the Music channel, showing the progress. */
+run_dlna_import(defocus, album[])
+{
+    if (dlnaImportStart(album) < 0)
+    {
+        media_message("Cannot start the import.");
+        return;
+    }
+    new wait = create_wait_label(defocus, "Importing the album...");
+    new shown = -1;
+    new done;
+    new total;
+    while (dlnaImportState(done, total) == GETMEDIA_BUSY)
+    {
+        if (done != shown)
+        {
+            new text[96];
+            shown = done;
+            sprintf(text, "Importing the album... %d of %d songs", done, total);
+            SetOptionS(wait, TAG("UTF8"), text);
+        }
+        sleep;
+    }
+    Destroy(wait);
+    new state = dlnaImportState(done, total);
+    if (state == GETMEDIA_DONE)
+    {
+        new msg[256];
+        sprintf(msg, "The album \"%s\" was added to the Music Channel.", album);
+        media_message(msg);
+    }
+    else if (state == GETMEDIA_ERR_FORMAT)
+    {
+        media_message("No song of this folder could be imported.\n\nOnly FLAC files can be imported for now.");
+    }
+    else if (state == GETMEDIA_ERR_DISK)
+    {
+        media_message("Cannot save the album.\n\nThe hard disk may be full.");
+    }
+    else
+    {
+        media_message("The album could not be imported.\n\nCheck the network and the media server.");
+    }
+}
+
+/* Browses the media server; returns 1 with g_media_args set for the file to download, 0 for cross at the top. */
+run_dlna_browse(defocus, focus)
+{
+    new depth;
+    new page;
+    new reload = 1;
+    g_dl_ids[0][0] = 0; /* the top: the servers found, or the top folder of the only one */
+    sprintf(g_dl_titles[0], "Media server");
+    for (; ; )
+    {
+        if (reload)
+        {
+            new state = dlna_read(defocus, g_dl_ids[depth]);
+            reload = 0;
+            if (state != GETMEDIA_DONE)
+            {
+                if (state == GETMEDIA_ERR_NOCONF)
+                {
+                    media_message("No media server found on the network.\n\nPut the URL of its description in /opt0/bn/sysconf/getmedia as a line server=http://<ip>:<port>/<description>.xml");
+                }
+                else if (state == GETMEDIA_ERR_EMPTY)
+                {
+                    media_message("This folder is empty.");
+                }
+                else
+                {
+                    media_message("Cannot read the media server.\n\nCheck the network and the server.");
+                }
+                if (depth == 0)
+                {
+                    return 0;
+                }
+                depth--;
+                page = 0;
+                reload = 1;
+                continue;
+            }
+        }
+        new count = dlnaCount();
+        g_list_args[0] = 0;
+        new first = page * 8;
+        new shown;
+        new next = -1;
+        new prev = -1;
+        /* the first row of a folder with music: import it all as an album */
+        new imp;
+        if (page == 0)
+        {
+            new music;
+            for (new i = 0; i < count; i++)
+            {
+                if (dlnaKind(i) == GETMEDIA_MUSIC)
+                {
+                    music++;
+                }
+            }
+            if (music > 0)
+            {
+                new arg[64];
+                imp = 1;
+                sprintf(arg, "btn0=Import this album (%d songs);", music);
+                append_string(g_list_args, arg, 1024);
+            }
+        }
+        for (new i = first; i < count && shown < 8; i++, shown++)
+        {
+            new title[96];
+            new arg[128];
+            dlnaGet(i, GETMEDIA_TITLE, title, 96);
+            if (dlnaKind(i) == DLNA_FOLDER || dlnaKind(i) == DLNA_SERVER)
+            {
+                sprintf(arg, "btn%d=[%s];", shown + imp, title);
+            }
+            else
+            {
+                sprintf(arg, "btn%d=%s;", shown + imp, title);
+            }
+            append_string(g_list_args, arg, 1024);
+        }
+        if (first + shown < count)
+        {
+            new arg[32];
+            next = shown + imp;
+            sprintf(arg, "btn%d=Next page >;", next);
+            append_string(g_list_args, arg, 1024);
+        }
+        if (page > 0)
+        {
+            new arg[32];
+            prev = next >= 0 ? next + 1 : shown + imp;
+            sprintf(arg, "btn%d=< Previous page;", prev);
+            append_string(g_list_args, arg, 1024);
+        }
+        new items = shown + imp;
+        if (next >= 0)
+        {
+            items++;
+        }
+        if (prev >= 0)
+        {
+            items++;
+        }
+        new a = choose_media(defocus, focus, g_list_args, items, 0);
+        if (a < 0)
+        {
+            if (depth == 0)
+            {
+                return 0;
+            }
+            depth--;
+            page = 0;
+            reload = 1;
+            continue;
+        }
+        if (imp && a == 0)
+        {
+            run_dlna_import(defocus, g_dl_titles[depth]);
+            continue;
+        }
+        if (a == next)
+        {
+            page++;
+            continue;
+        }
+        if (a == prev)
+        {
+            page--;
+            continue;
+        }
+        a -= imp;
+        new kind = dlnaKind(first + a);
+        if (kind == DLNA_FOLDER || kind == DLNA_SERVER)
+        {
+            if (depth + 1 >= DL_DEPTH)
+            {
+                media_message("This folder is too deep.");
+                continue;
+            }
+            depth++;
+            dlnaGet(first + a, GETMEDIA_URL, g_dl_ids[depth], 128);
+            dlnaGet(first + a, GETMEDIA_TITLE, g_dl_titles[depth], 64);
+            page = 0;
+            reload = 1;
+            continue;
+        }
+        if (kind == GETMEDIA_MUSIC)
+        {
+            /* Sony's download page takes no music: bn imports a whole folder itself */
+            media_message("Music is added as a whole album.\n\nPick \"Import this album\" at the top of the folder.");
+            continue;
+        }
+        if (kind != GETMEDIA_MOVIE && kind != GETMEDIA_PHOTO)
+        {
+            media_message("This kind of file cannot be downloaded.");
+            continue;
+        }
+        {
+            new url[256];
+            new title[96];
+            dlnaGet(first + a, GETMEDIA_URL, url, 256);
+            dlnaGet(first + a, GETMEDIA_TITLE, title, 96);
+            sprintf(g_media_args, "cref=%s;title=%s;album=%s", url, title, g_dl_titles[depth]);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Get Media: Media server (DLNA) or My list; returns 1 with g_media_args set for the item to download, 0 when the
+   menu comes back. */
+run_get_media(defocus, focus)
+{
+    sndSePlay(SE_OPEN);
+    new cursor;
+    for (; ; )
+    {
+        g_list_args[0] = 0;
+        sprintf(g_list_args, "btn0=Media server;btn1=My list;");
+        new a = choose_media(defocus, focus, g_list_args, 2, cursor);
+        if (a < 0)
+        {
+            return 0;
+        }
+        cursor = a;
+        if (a == 0 ? run_dlna_browse(defocus, focus) : run_media_list(defocus, focus))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Opens the download page of bn for the item of g_media_args. */
+start_download()
+{
+    hisClear();
+    SystemCommand(SYSCMD_FADEOUT_MAIN);
+    if (!is_common_bg())
+    {
+        SystemCommand(SYSCMD_FADEOUT_BG);
+    }
+    /* as the edclient pages do; nextref brings the top menu back after the download (an empty one is a page
+       error) */
+    append_string(g_media_args, ";nextref=$$BUILDIN_TOPMENU$$", 700);
+    xmlLoadStart("$$BUILDIN_DOWNLOAD2$$", "", g_media_args, XMLLOAD_MAIN);
+    wait_xml_load();
 }

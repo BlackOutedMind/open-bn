@@ -23,6 +23,26 @@
 #define CDINFO_DISCID 5
 #define CDINFO_COVER 6 /* "file:/opt0/bn/cddb/<disc id>.jpg", when the front cover was found */
 
+/* bnGetMediaState */
+#define GETMEDIA_IDLE 0
+#define GETMEDIA_BUSY 1
+#define GETMEDIA_DONE 2
+#define GETMEDIA_ERR_NETWORK -1 /* the list cannot be fetched */
+#define GETMEDIA_ERR_NOCONF -2  /* no URL in /opt0/bn/sysconf/getmedia */
+#define GETMEDIA_ERR_EMPTY -3   /* the list has no item */
+/* the types of the items */
+#define GETMEDIA_MUSIC 0
+#define GETMEDIA_MOVIE 1
+#define GETMEDIA_PHOTO 2
+/* the fields of bnGetMediaGet */
+#define GETMEDIA_TITLE 0
+#define GETMEDIA_URL 1
+#define GETMEDIA_ALBUM 2
+/* bnDlnaKind of a folder of the media server */
+#define DLNA_FOLDER 9
+/* bnDlnaKind of a media server, in the list of the servers found (the top, when there are more than one) */
+#define DLNA_SERVER 10
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -33,6 +53,28 @@ int bnCdInfoGet(int field, int index, char *value, int max);
 int bnCdInfoSaveCover(const char *dir);
 int bnCdInfoAlbumCover(const char *url, char *value, int max);
 int bnCdInfoAlbumValue(const char *url, int field, char *value, int max);
+int bnGetMediaStart(void);
+int bnGetMediaState(void);
+int bnGetMediaCount(int type);
+int bnGetMediaGet(int type, int index, int field, char *value, int max);
+int bnDlnaBrowse(const char *id);
+int bnDlnaState(void);
+int bnDlnaCount(void);
+int bnDlnaKind(int index);
+int bnDlnaGet(int index, int field, char *value, int max);
+
+/* bnDlnaImportState, besides the GETMEDIA_* ones */
+#define GETMEDIA_ERR_FORMAT -4 /* no FLAC file in the folder */
+#define GETMEDIA_ERR_DISK -5 /* the album could not be written */
+#define GETMEDIA_ERR_CANCEL -6
+
+/* Imports the music files of the folder browsed last as the album album of the Music channel, in the background;
+   returns 0, or -1. */
+int bnDlnaImportStart(const char *album);
+/* GETMEDIA_* of the import; *done = files handled, *total = music files of the folder. */
+int bnDlnaImportState(int *done, int *total);
+/* Stops the import after the file being imported; nothing of it is kept. */
+void bnDlnaImportCancel(void);
 
 #ifdef __cplusplus
 }

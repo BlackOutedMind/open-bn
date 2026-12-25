@@ -28,6 +28,18 @@ The libraries are listed in alphabetical order of their directory.
   client of `bn` on it is `src/http/brtls.c` (docs/ota.md, "HTTPS").
 - **Deviations**: none.
 
+## dr_flac-0.13.5 — dr_flac 0.13.5 (open-bn addition, not in Sony's bn)
+
+- **Upstream**: `dr_flac.h` of mackron/dr_libs (David Reid), version 0.13.5, public domain (Unlicense) or
+  MIT-0, `https://raw.githubusercontent.com/mackron/dr_libs/master/dr_flac.h` (sha256
+  `bd569c910a7c465e481fd50af84e2871e81e2154e30ac510d98f953cc0d5a546`).
+- **Build**: not a unit itself: `src/app/bnflac.c` defines `DR_FLAC_IMPLEMENTATION` (with `DR_FLAC_NO_SIMD`,
+  `DR_FLAC_NO_OGG`, `DR_FLAC_NO_WCHAR`) and includes it, with `-Iref/dr_flac-0.13.5`. It decodes the FLAC
+  albums Get Media imports into the Music channel (docs/getmedia.md).
+- **Deviations**: `drflac__calculate_prediction_64_s32` has a second version under `DRFLAC_NO_INT64_MATH`
+  (defined by `bnflac.c`) that sums the products in two 32-bit halves: with the `drflac_int64` version, Sony's
+  gcc 2.95 build decoded most FLAC files to noise on the console. It gives the same samples on a PC.
+
 ## gcc-2.95.2 — pieces of libgcc
 
 - **Upstream**: gcc 2.95.2, `docker/sonygcc/gcc-2.95.2.tar.gz` (the tarball the toolchain is built

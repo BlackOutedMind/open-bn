@@ -340,6 +340,17 @@ static int http_request(int https, const char *host, int port, const char *path,
 
 /* http_request, or with action a SOAP POST of body (the SOAPACTION header is action), for the media servers of
    Get Media. */
+/* A literal address of a private network (10/8, 172.16/12, 192.168/16, 127/8). */
+static int is_local_host(const char *host)
+{
+	int a = 0;
+	int b = 0;
+
+	if (sscanf(host, "%d.%d.", &a, &b) != 2)
+		return 0;
+	return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
+}
+
 static int http_request_ex(int https, const char *host, int port, const char *path, const char *query,
     const char *action, const char *body)
 {
@@ -357,7 +368,8 @@ static int http_request_ex(int https, const char *host, int port, const char *pa
 	int n;
 	int flags;
 
-	if (s_proxy[0] != 0) {
+	/* the proxy is for the internet: a server on the local network (the media server) is reached directly */
+	if (s_proxy[0] != 0 && !is_local_host(host)) {
 		char *colon;
 
 		snprintf(proxy, sizeof(proxy), "%s", s_proxy);
@@ -513,8 +525,10 @@ static int http_fetch_file_max(const char *url, const char *dst, int max)
 			return -1;
 		}
 		fd = http_request(https, host, port, path, 0);
-		if (fd < 0)
+		if (fd < 0) {
+			cdinfo_log("getmedia: download: cannot connect to %s", host, port);
 			return -1;
+		}
 		/* the status line and the headers */
 		end = 0;
 		while (end == 0 && len < (int)sizeof(head) - 1) {
@@ -526,6 +540,7 @@ static int http_fetch_file_max(const char *url, const char *dst, int max)
 		}
 		if (end == 0 || strncmp(head, "HTTP/1.", 7) != 0) {
 			cdinfo_log("cdinfo: no HTTP answer from %s", host, 0);
+			cdinfo_log("getmedia: download: no HTTP answer from %s", host, 0);
 			conn_close(fd);
 			return -1;
 		}
@@ -552,6 +567,7 @@ static int http_fetch_file_max(const char *url, const char *dst, int max)
 		if (status != 200) {
 			head[strcspn(head, "\r\n")] = 0;
 			cdinfo_log("cdinfo: cover: %s", head, status);
+			cdinfo_log("getmedia: download: %s", head, status);
 			conn_close(fd);
 			return -1;
 		}
@@ -582,6 +598,10 @@ static int http_fetch_file_max(const char *url, const char *dst, int max)
 			close(out);
 			conn_close(fd);
 			if (size <= 0 || size >= max || (want >= 0 && size != want) || rename(tmp, dst) != 0) {
+				char got[64];
+
+				snprintf(got, sizeof(got), "got %d bytes of ", size);
+				cdinfo_log("getmedia: download: %s%d", got, want);
 				unlink(tmp);
 				return -1;
 			}
@@ -2023,6 +2043,15 @@ static int dlna_discover(char locs[][256], int max)
 	return count;
 }
 
+/* Jellyfin escapes the '&' of its URLs twice in DIDL-Lite: turns what is left as "&amp;" into '&'. */
+static void url_unescape_amp(char *url)
+{
+	char *p;
+
+	while ((p = strstr(url, "&amp;")) != 0)
+		memmove(p + 1, p + 5, strlen(p + 5) + 1);
+}
+
 /* Jellyfin gives absolute URLs (control, files, art) on its host but without its port: adds port to an http URL of
    host that has none. */
 static void url_add_port(char *url, int max, const char *host, int port)
@@ -2220,6 +2249,8 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 					xml_text(i, e, "dc:creator", d->artist, sizeof(d->artist));
 				d->art[0] = 0;
 				xml_text(i, e, "upnp:albumArtURI", d->art, sizeof(d->art));
+				url_unescape_amp(d->ref);
+				url_unescape_amp(d->art);
 				url_add_port(d->ref, sizeof(d->ref), chost, cport);
 				url_add_port(d->art, sizeof(d->art), chost, cport);
 				cls[0] = 0;

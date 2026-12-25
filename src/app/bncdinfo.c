@@ -2023,6 +2023,20 @@ static int dlna_discover(char locs[][256], int max)
 	return count;
 }
 
+/* Jellyfin gives absolute URLs (control, files, art) on its host but without its port: adds port to an http URL of
+   host that has none. */
+static void url_add_port(char *url, int max, const char *host, int port)
+{
+	char rest[512];
+	int n = strlen(host);
+
+	if (port == 80 || strncmp(url, "http://", 7) != 0 || strncmp(url + 7, host, n) != 0
+	    || (url[7 + n] != '/' && url[7 + n] != 0))
+		return;
+	snprintf(rest, sizeof(rest), "%s", url + 7 + n);
+	snprintf(url, max, "http://%s:%d%s", host, port, rest);
+}
+
 /* Reads the description at loc into srv: the control URL of its ContentDirectory and its name; returns 0, or -1. */
 static int dlna_control(const char *loc, char *reply, DlnaServer *srv)
 {
@@ -2059,6 +2073,7 @@ static int dlna_control(const char *loc, char *reply, DlnaServer *srv)
 	   (Jellyfin) leave their port out of it. */
 	if (strncmp(ctl, "http://", 7) == 0) {
 		snprintf(srv->control, sizeof(srv->control), "%s", ctl);
+		url_add_port(srv->control, sizeof(srv->control), host, port);
 	} else if (base[0] != 0 && ctl[0] != '/') {
 		int n = strlen(base);
 
@@ -2126,10 +2141,16 @@ static int dlna_type(const char *cls)
 static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 {
 	char body[1536];
+	char chost[128];
+	char cpath[384];
+	int chttps;
+	int cport = 80;
 	int count = 0;
 	int start = 0;
 	int total = 1;
 
+	chost[0] = 0;
+	parse_url(s_dlControl, &chttps, chost, sizeof(chost), &cport, cpath, sizeof(cpath));
 	while (start < total && count < DLNA_MAX) {
 		char num[16];
 		char *end;
@@ -2199,6 +2220,8 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 					xml_text(i, e, "dc:creator", d->artist, sizeof(d->artist));
 				d->art[0] = 0;
 				xml_text(i, e, "upnp:albumArtURI", d->art, sizeof(d->art));
+				url_add_port(d->ref, sizeof(d->ref), chost, cport);
+				url_add_port(d->art, sizeof(d->art), chost, cport);
 				cls[0] = 0;
 				xml_text(i, e, "upnp:originalTrackNumber", cls, sizeof(cls));
 				d->trackno = atoi(cls);

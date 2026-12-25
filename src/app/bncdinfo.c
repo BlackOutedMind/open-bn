@@ -2605,6 +2605,16 @@ static void *im_thread(void *arg)
 			im_set(GETMEDIA_IDLE, i + 1);
 			continue;
 		}
+		{
+			int rate;
+			int bits;
+			int ch;
+			char fmt[48];
+
+			bnFlacLastFormat(&rate, &bits, &ch);
+			snprintf(fmt, sizeof(fmt), "%d Hz, %d bits, %d channels, frames ", rate, bits, ch);
+			cdinfo_log("getmedia: import: %s%d", fmt, (int)frames);
+		}
 		m->bytes = im_pad(m->path);
 		snprintf(m->title, sizeof(m->title), "%s", t->title);
 		m->trackno = n + 1;

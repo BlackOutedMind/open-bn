@@ -3106,6 +3106,48 @@ static DRFLAC_INLINE drflac_int32 drflac__calculate_prediction_32_s32(drflac_uin
     return (drflac_int32)(prediction >> shift);
 }
 
+#ifdef DRFLAC_NO_INT64_MATH
+/*
+open-bn: the 64-bit prediction in 32-bit halves only. Sony's gcc 2.95 for the PS2 decodes noise with the
+drflac_int64 code below (int32 * int64 products), so the sum is kept as hi:lo and each product is made of 16-bit parts.
+*/
+static void drflac__mac_s32(drflac_uint32* hi, drflac_uint32* lo, drflac_int32 a, drflac_int32 b)
+{
+    drflac_uint32 ua = (a < 0) ? (drflac_uint32)0 - (drflac_uint32)a : (drflac_uint32)a;
+    drflac_uint32 ub = (b < 0) ? (drflac_uint32)0 - (drflac_uint32)b : (drflac_uint32)b;
+    drflac_uint32 a0 = ua & 0xFFFF, a1 = ua >> 16, b0 = ub & 0xFFFF, b1 = ub >> 16;
+    drflac_uint32 p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    drflac_uint32 mid = (p00 >> 16) + (p01 & 0xFFFF) + (p10 & 0xFFFF);
+    drflac_uint32 plo = (p00 & 0xFFFF) | (mid << 16);
+    drflac_uint32 phi = p11 + (p01 >> 16) + (p10 >> 16) + (mid >> 16);
+    drflac_uint32 old;
+
+    if ((a < 0) != (b < 0)) {
+        /* negate the 64-bit product */
+        plo = ~plo + 1;
+        phi = ~phi + (plo == 0 ? 1 : 0);
+    }
+    old = *lo;
+    *lo += plo;
+    *hi += phi + (*lo < old ? 1 : 0);
+}
+
+static DRFLAC_INLINE drflac_int32 drflac__calculate_prediction_64_s32(drflac_uint32 order, drflac_int32 shift, const drflac_int32* coefficients, drflac_int32* pDecodedSamples)
+{
+    drflac_uint32 hi = 0, lo = 0;
+    drflac_uint32 j;
+
+    DRFLAC_ASSERT(order <= 32);
+    for (j = 0; j < order; ++j) {
+        drflac__mac_s32(&hi, &lo, coefficients[j], pDecodedSamples[-(drflac_int32)j - 1]);
+    }
+    /* the arithmetic shift right of hi:lo by shift (0..31); the low 32 bits */
+    if (shift <= 0) {
+        return (drflac_int32)lo;
+    }
+    return (drflac_int32)((lo >> shift) | (hi << (32 - shift)));
+}
+#else
 static DRFLAC_INLINE drflac_int32 drflac__calculate_prediction_64_s32(drflac_uint32 order, drflac_int32 shift, const drflac_int32* coefficients, drflac_int32* pDecodedSamples)
 {
     drflac_int64 prediction;
@@ -3286,6 +3328,7 @@ static DRFLAC_INLINE drflac_int32 drflac__calculate_prediction_64_s32(drflac_uin
 
     return (drflac_int32)(prediction >> shift);
 }
+#endif /* DRFLAC_NO_INT64_MATH */
 
 
 #if 0

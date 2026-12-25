@@ -11,6 +11,8 @@
 #define DR_FLAC_NO_SIMD
 #define DR_FLAC_NO_OGG
 #define DR_FLAC_NO_WCHAR
+/* the PS2 build decodes noise with dr_flac's int64 prediction (ref/README.md) */
+#define DRFLAC_NO_INT64_MATH
 #include "dr_flac.h"
 
 #include "bnflac.h"
@@ -35,6 +37,17 @@ static int pcm_write(FILE *f, short *out, int count, int bigEndian)
 	return fwrite(out, 4, count, f) == (size_t)count ? 0 : -1;
 }
 
+static int s_rate;
+static int s_bits;
+static int s_channels;
+
+void bnFlacLastFormat(int *rate, int *bits, int *channels)
+{
+	*rate = s_rate;
+	*bits = s_bits;
+	*channels = s_channels;
+}
+
 int bnFlacToPcm(const char *src, const char *dst, int bigEndian, unsigned *frames)
 {
 	drflac *flac;
@@ -57,6 +70,9 @@ int bnFlacToPcm(const char *src, const char *dst, int bigEndian, unsigned *frame
 		return BNFLAC_ERR_FORMAT;
 	channels = flac->channels;
 	rate = flac->sampleRate;
+	s_rate = rate;
+	s_bits = flac->bitsPerSample;
+	s_channels = channels;
 	if (channels < 1 || rate < 8000 || rate > 192000) {
 		drflac_close(flac);
 		return BNFLAC_ERR_FORMAT;

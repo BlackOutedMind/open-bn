@@ -15,6 +15,8 @@ extern "C" {
    the front two), little-endian or bigEndian; *frames gets the number of stereo frames written. Returns 0, or
    BNFLAC_ERR_*. */
 int bnFlacToPcm(const char *src, const char *dst, int bigEndian, unsigned *frames);
+/* The sample rate, bits per sample and channels of the file bnFlacToPcm opened last. */
+void bnFlacLastFormat(int *rate, int *bits, int *channels);
 
 #ifdef __cplusplus
 }

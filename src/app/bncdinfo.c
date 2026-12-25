@@ -490,9 +490,9 @@ static int http_fetch_file(const char *url, const char *dst)
 /* Same, for a file of up to max bytes; a body shorter than its Content-Length is an error. */
 static int http_fetch_file_max(const char *url, const char *dst, int max)
 {
-	char cur[512];
+	char cur[1024];
 	char host[128];
-	char path[384];
+	char path[1024];
 	char head[4096];
 	char tmp[80];
 	int https;
@@ -1904,9 +1904,9 @@ int bnGetMediaGet(int type, int index, int field, char *value, int max)
 typedef struct {
 	int kind; /* DLNA_FOLDER, DLNA_SERVER, or the GETMEDIA_* type of a file (-1: another kind of file) */
 	char title[96];
-	char ref[256]; /* the object id of a folder, "@<n>" for server n, the URL of a file */
+	char ref[768]; /* the object id of a folder, "@<n>" for server n, the URL of a file (Jellyfin's are long) */
 	char artist[64]; /* of a music file */
-	char art[256]; /* the URL of the cover of a music file's album */
+	char art[768]; /* the URL of the cover of a music file's album */
 	int trackno; /* of a music file, 0 when unknown */
 } DlnaEntry;
 
@@ -2027,7 +2027,7 @@ static int dlna_discover(char locs[][256], int max)
    host that has none. */
 static void url_add_port(char *url, int max, const char *host, int port)
 {
-	char rest[512];
+	char rest[1024];
 	int n = strlen(host);
 
 	if (port == 80 || strncmp(url, "http://", 7) != 0 || strncmp(url + 7, host, n) != 0
@@ -2233,8 +2233,10 @@ static int dlna_browse(const char *id, DlnaEntry *list, char *reply, char *didl)
 			for (q = d->title; *q; q++)
 				if (*q == ';')
 					*q = ',';
-			/* the download page keeps 255 characters of its url: a longer one would be cut */
-			if (strlen(d->ref) >= sizeof(d->ref) - 1) {
+			/* the download page (movies, photos) keeps 255 characters of its url: a longer one would be cut; music is
+			   imported by bn itself */
+			if (strlen(d->ref) >= sizeof(d->ref) - 1
+			    || (d->kind != GETMEDIA_MUSIC && d->kind != DLNA_FOLDER && strlen(d->ref) > 255)) {
 				cdinfo_log("getmedia: url too long, skipped: %s", d->title, 0);
 				d->ref[0] = 0;
 			}

@@ -1079,7 +1079,13 @@ run_dlna_browse(defocus, focus)
             reload = 1;
             continue;
         }
-        if (kind != GETMEDIA_MUSIC && kind != GETMEDIA_MOVIE && kind != GETMEDIA_PHOTO)
+        if (kind == GETMEDIA_MUSIC)
+        {
+            /* Sony's download page takes no music: bn imports a whole folder itself */
+            media_message("Music is added as a whole album.\n\nPick \"Import this album\" at the top of the folder.");
+            continue;
+        }
+        if (kind != GETMEDIA_MOVIE && kind != GETMEDIA_PHOTO)
         {
             media_message("This kind of file cannot be downloaded.");
             continue;

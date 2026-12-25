@@ -1,0 +1,4 @@
+open-bn 5.1.0-CUSTOM.h
+
+Installs: bn, moviedata, netconf, photo, top, script, ssh.
+make rollback puts back what it replaced.

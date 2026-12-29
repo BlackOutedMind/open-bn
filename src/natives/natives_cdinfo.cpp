@@ -7,6 +7,7 @@
 #include "natives/smallext.h"
 #include <string.h>
 #include "app/bncdinfo.h"
+#include "app/bnlastfm.h"
 
 /* cdinfoLookup(): starts looking up the disc in the drive; returns 0, or -1. */
 static cell AMX_NATIVE_CALL n_cdinfoLookup(AMX *amx, cell *params)
@@ -265,6 +266,43 @@ static cell AMX_NATIVE_CALL n_dlnaImportCancel(AMX *amx, cell *params)
 	return 0;
 }
 
+/* Copies the string at addr (packed or not) into buf; "" when it can't be read. */
+static void get_str(AMX *amx, cell addr, char *buf, int max)
+{
+	char full[1024];
+	cell *cptr;
+	int len;
+
+	buf[0] = 0;
+	if (amx_GetAddr(amx, addr, &cptr) != AMX_ERR_NONE)
+		return;
+	amx_StrLen(cptr, &len);
+	if (len >= (int)sizeof(full))
+		return;
+	amx_GetString(full, cptr);
+	if (len >= max)
+		len = max - 1;
+	memcpy(buf, full, len);
+	buf[len] = 0;
+}
+
+/* lastfmTick(key, seconds, title[], artist[], album[], length[]): the song playing (key changes with each song,
+   -1 = stopped), the seconds played in it and its "hh:mm:ss" length; call it once a second. */
+static cell AMX_NATIVE_CALL n_lastfmTick(AMX *amx, cell *params)
+{
+	char title[256];
+	char artist[256];
+	char album[256];
+	char length[16];
+
+	get_str(amx, params[3], title, sizeof(title));
+	get_str(amx, params[4], artist, sizeof(artist));
+	get_str(amx, params[5], album, sizeof(album));
+	get_str(amx, params[6], length, sizeof(length));
+	bnLastfmTick(params[1], params[2], title, artist, album, length);
+	return 0;
+}
+
 AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "cdinfoLookup", n_cdinfoLookup },
 	{ "cdinfoState", n_cdinfoState },
@@ -284,5 +322,6 @@ AMX_NATIVE_INFO smallext_cdinfo[] = {
 	{ "dlnaImportStart", n_dlnaImportStart },
 	{ "dlnaImportState", n_dlnaImportState },
 	{ "dlnaImportCancel", n_dlnaImportCancel },
+	{ "lastfmTick", n_lastfmTick },
 	{ 0, 0 },
 };

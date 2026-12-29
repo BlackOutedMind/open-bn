@@ -368,8 +368,9 @@ static int http_request_ex(int https, const char *host, int port, const char *pa
 	int n;
 	int flags;
 
-	/* the proxy is for the internet: a server on the local network (the media server) is reached directly */
-	if (s_proxy[0] != 0 && !is_local_host(host)) {
+	/* the proxy is for the internet: a server on the local network (the media server) is reached directly, and so
+	   is last.fm (a form, action "") */
+	if (s_proxy[0] != 0 && (action == 0 || action[0] != 0) && !is_local_host(host)) {
 		char *colon;
 
 		snprintf(proxy, sizeof(proxy), "%s", s_proxy);
@@ -431,7 +432,13 @@ static int http_request_ex(int https, const char *host, int port, const char *pa
 		}
 	}
 
-	if (action != 0)
+	if (action != 0 && action[0] == 0)
+		/* a form (last.fm) */
+		snprintf(req, sizeof(req),
+		    "POST %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PSBBN-open-bn/1.0\r\n"
+		    "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		    target, host, (int)strlen(body), body);
+	else if (action != 0)
 		snprintf(req, sizeof(req),
 		    "POST %s HTTP/1.0\r\nHost: %s:%d\r\nUser-Agent: PSBBN-open-bn/1.0 UPnP/1.0\r\n"
 		    "Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPACTION: \"%s\"\r\nContent-Length: %d\r\n"
@@ -1946,6 +1953,47 @@ typedef struct {
 static DlnaServer s_srv[DLNA_SERVERS];
 static int s_srvCount;
 static time_t s_srvTime;
+
+/* open-bn: POSTs the form body (application/x-www-form-urlencoded) to url, without the proxy (bnlastfm.c); returns
+   the length of the body of the answer in reply, with its HTTP status in *status, or -1 when there is no answer. */
+int bnHttpPostForm(const char *url, const char *body, char *reply, int max, int *status)
+{
+	char host[128];
+	char path[384];
+	int https;
+	int port;
+	int fd;
+	int len = 0;
+	int n;
+	char *b;
+
+	*status = 0;
+	if (parse_url(url, &https, host, sizeof(host), &port, path, sizeof(path)) != 0)
+		return -1;
+	if ((int)strlen(body) > 3500)
+		return -1;
+	fd = http_request_ex(https, host, port, path, 0, "", body);
+	if (fd < 0)
+		return -1;
+	while (len < max - 1) {
+		if (conn_wait(fd, 20) <= 0)
+			break;
+		n = conn_read(fd, reply + len, max - 1 - len);
+		if (n <= 0)
+			break;
+		len += n;
+	}
+	conn_close(fd);
+	reply[len] = 0;
+	b = strstr(reply, "\r\n\r\n");
+	if (strncmp(reply, "HTTP/1.", 7) != 0 || b == 0)
+		return -1;
+	*status = atoi(reply + 9);
+	b += 4;
+	len -= b - reply;
+	memmove(reply, b, len + 1);
+	return len;
+}
 
 /* POSTs a SOAP request of action with body to url; returns the length of the body of the answer in reply, or -1. */
 static int http_soap(const char *url, const char *action, const char *body, char *reply, int max)

@@ -35,3 +35,6 @@ native cdinfoAlbumCover(const url[], value[], maxlength);
 /* Copies into value, packed, the year (CDINFO_YEAR) or the genre (CDINFO_GENRE) of the album of the hard disk url,
    from the names saved for the CD it was ripped from; returns its length, or -1. */
 native cdinfoAlbumValue(const url[], field, value[], maxlength);
+/* last.fm: the song playing (key changes with each song, -1 = stopped), the seconds played in it, its names and
+   "hh:mm:ss" length; call it once a second while playing. */
+native lastfmTick(key, seconds, const title[], const artist[], const album[], const length[]);

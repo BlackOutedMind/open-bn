@@ -2971,6 +2971,7 @@ stop_track()
     g_state = STATE_STOPPED;
     g_track = -1;
     g_wait_track = -1;
+    lastfmTick(-1, 0, "", "", "", "");
     new unit;
     unit = g_album_mode == MUSIC_ALBUM_CD ? PLAYER_UNIT_CD : PLAYER_UNIT_HDD;
     playerExecCommand(PLAYER_STOP, unit, 0, 0);
@@ -3741,6 +3742,56 @@ new g_shown_seconds;
  * Shows the time played when it changes; a jump of more than two seconds shows the time closer to the last one shown.
  * Sends "PROG" (track, percent) to the time bar.
  */
+/* open-bn: the names lastfm_tick passes (global: the stack is small) */
+new g_lfm_title[256];
+new g_lfm_artist[256];
+new g_lfm_album[256];
+
+/* open-bn: tells the last.fm scrobbler (bnlastfm.c) the song playing and the seconds played in it. */
+lastfm_tick(seconds)
+{
+    if (g_track < 0 || g_state == STATE_STOPPED || g_state == STATE_RIPPING || g_track_count <= 0 || g_list_only)
+    {
+        return;
+    }
+    new length[16];
+    if (0 != avalGetValue("Length", 0, length, 16))
+    {
+        length[0] = 0;
+    }
+    if (g_album_mode == MUSIC_ALBUM_CD)
+    {
+        /* only names the CD lookup found: "Track 3" of an unknown disc is not scrobbled */
+        if (cdinfoGet(CDINFO_TRACK, g_track, g_lfm_title, 256) <= 0)
+        {
+            g_lfm_title = "";
+        }
+        if (cdinfoGet(CDINFO_ARTIST, 0, g_lfm_artist, 256) <= 0)
+        {
+            g_lfm_artist = "";
+        }
+        if (cdinfoGet(CDINFO_ALBUM, 0, g_lfm_album, 256) <= 0)
+        {
+            g_lfm_album = "";
+        }
+    }
+    else
+    {
+        copy_string(g_lfm_title, g_song_name, 256);
+        copy_string(g_lfm_artist, g_artist, 256);
+        /* a favorite shows "song / album": the scrobbler splits it when the album is empty */
+        if (g_album_mode == MUSIC_ALBUM_FAVORITE)
+        {
+            g_lfm_album = "";
+        }
+        else
+        {
+            copy_string(g_lfm_album, g_album_name, 256);
+        }
+    }
+    lastfmTick(g_album_no * 256 + g_track + g_track_offset, seconds, g_lfm_title, g_lfm_artist, g_lfm_album, length);
+}
+
 update_time()
 {
     if (g_time[1] != g_shown_sec || g_time[0] != g_shown_min)
@@ -3790,6 +3841,7 @@ update_time()
         g_last_time[2] = g_time[2];
         g_seconds = (g_time[0] / 16 * 10 + g_time[0] % 16) * 60 + (g_time[1] / 16 * 10 + g_time[1] % 16);
         SetOptionS(g_time_label, TAG("UTF8"), text);
+        lastfm_tick(g_seconds);
     }
     SendMessage(g_meter, TAG("PROG"), g_track, g_percent, 0, 0);
 }

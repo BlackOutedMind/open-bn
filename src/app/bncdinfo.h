@@ -63,6 +63,10 @@ int bnDlnaCount(void);
 int bnDlnaKind(int index);
 int bnDlnaGet(int index, int field, char *value, int max);
 
+/* POSTs the form body to url (no proxy); returns the length of the answer's body in reply, its HTTP status in
+   *status, or -1 when there is no answer. */
+int bnHttpPostForm(const char *url, const char *body, char *reply, int max, int *status);
+
 /* bnDlnaImportState, besides the GETMEDIA_* ones */
 #define GETMEDIA_ERR_FORMAT -4 /* no FLAC file in the folder */
 #define GETMEDIA_ERR_DISK -5 /* the album could not be written */
